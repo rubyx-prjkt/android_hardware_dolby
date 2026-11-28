@@ -109,35 +109,67 @@ class DolbyRepository private constructor(context: Context) {
         try {
             val prefs = getProfilePrefs(profile)
             
-            val ieqPreset = prefs.getString(DolbyConstants.PREF_IEQ, "0")?.toIntOrNull() ?: 0
-            effect.setDapParameter(DsParam.IEQ_PRESET, ieqPreset, profile)
-            
-            val hpVirtualizer = prefs.getBoolean(DolbyConstants.PREF_HP_VIRTUALIZER, false)
-            effect.setDapParameter(DsParam.HEADPHONE_VIRTUALIZER, hpVirtualizer, profile)
-            
-            val spkVirtualizer = prefs.getBoolean(DolbyConstants.PREF_SPK_VIRTUALIZER, false)
-            effect.setDapParameter(DsParam.SPEAKER_VIRTUALIZER, spkVirtualizer, profile)
-            
-            if (stereoWideningSupported) {
-                val stereoWidening = prefs.getInt(DolbyConstants.PREF_STEREO_WIDENING, 32)
-                effect.setDapParameter(DsParam.STEREO_WIDENING_AMOUNT, stereoWidening, profile)
+            prefs.getString(DolbyConstants.PREF_IEQ, null)?.toIntOrNull()?.let { ieqPreset ->
+                effect.setDapParameter(DsParam.IEQ_PRESET, ieqPreset, profile)
             }
             
-            val dialogueEnabled = prefs.getBoolean(DolbyConstants.PREF_DIALOGUE, false)
-            effect.setDapParameter(DsParam.DIALOGUE_ENHANCER_ENABLE, dialogueEnabled, profile)
-            
-            val dialogueAmount = prefs.getInt(DolbyConstants.PREF_DIALOGUE_AMOUNT, 6)
-            effect.setDapParameter(DsParam.DIALOGUE_ENHANCER_AMOUNT, dialogueAmount, profile)
-            
-            val bassEnabled = prefs.getBoolean(DolbyConstants.PREF_BASS, false)
-            effect.setDapParameter(DsParam.BASS_ENHANCER_ENABLE, bassEnabled, profile)
-            
-            if (volumeLevelerSupported) {
-                val volumeLeveler = prefs.getBoolean(DolbyConstants.PREF_VOLUME, false)
-                effect.setDapParameter(DsParam.VOLUME_LEVELER_ENABLE, volumeLeveler, profile)
+            if (prefs.contains(DolbyConstants.PREF_HP_VIRTUALIZER)) {
+                effect.setDapParameter(
+                    DsParam.HEADPHONE_VIRTUALIZER,
+                    prefs.getBoolean(DolbyConstants.PREF_HP_VIRTUALIZER, false),
+                    profile
+                )
             }
             
-            DolbyConstants.dlog(TAG, "Successfully restored all settings for profile $profile")
+            if (prefs.contains(DolbyConstants.PREF_SPK_VIRTUALIZER)) {
+                effect.setDapParameter(
+                    DsParam.SPEAKER_VIRTUALIZER,
+                    prefs.getBoolean(DolbyConstants.PREF_SPK_VIRTUALIZER, false),
+                    profile
+                )
+            }
+            
+            if (stereoWideningSupported && prefs.contains(DolbyConstants.PREF_STEREO_WIDENING)) {
+                effect.setDapParameter(
+                    DsParam.STEREO_WIDENING_AMOUNT,
+                    prefs.getInt(DolbyConstants.PREF_STEREO_WIDENING, 32),
+                    profile
+                )
+            }
+            
+            if (prefs.contains(DolbyConstants.PREF_DIALOGUE)) {
+                effect.setDapParameter(
+                    DsParam.DIALOGUE_ENHANCER_ENABLE,
+                    prefs.getBoolean(DolbyConstants.PREF_DIALOGUE, false),
+                    profile
+                )
+            }
+            
+            if (prefs.contains(DolbyConstants.PREF_DIALOGUE_AMOUNT)) {
+                effect.setDapParameter(
+                    DsParam.DIALOGUE_ENHANCER_AMOUNT,
+                    prefs.getInt(DolbyConstants.PREF_DIALOGUE_AMOUNT, 6),
+                    profile
+                )
+            }
+            
+            if (prefs.contains(DolbyConstants.PREF_BASS)) {
+                effect.setDapParameter(
+                    DsParam.BASS_ENHANCER_ENABLE,
+                    prefs.getBoolean(DolbyConstants.PREF_BASS, false),
+                    profile
+                )
+            }
+            
+            if (volumeLevelerSupported && prefs.contains(DolbyConstants.PREF_VOLUME)) {
+                effect.setDapParameter(
+                    DsParam.VOLUME_LEVELER_ENABLE,
+                    prefs.getBoolean(DolbyConstants.PREF_VOLUME, false),
+                    profile
+                )
+            }
+            
+            DolbyConstants.dlog(TAG, "Successfully restored saved settings for profile $profile")
         } catch (e: Exception) {
             DolbyConstants.dlog(TAG, "Failed to restore profile settings: ${e.message}")
         }
@@ -163,8 +195,8 @@ class DolbyRepository private constructor(context: Context) {
 
     private fun checkIsOnSpeaker(): Boolean {
         return try {
-            val device = audioManager.getDevicesForAttributes(ATTRIBUTES_MEDIA)[0]
-            device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+            val device = audioManager.getDevicesForAttributes(ATTRIBUTES_MEDIA).firstOrNull()
+            device?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
         } catch (e: Exception) {
             DolbyConstants.dlog(TAG, "Error checking speaker state: ${e.message}")
             false
@@ -239,6 +271,7 @@ class DolbyRepository private constructor(context: Context) {
                     DolbyConstants.dlog(TAG, "WARNING: Profile may not have been saved correctly!")
                 }
                 restoreProfilePreset(effect, profile)
+                applyProfileSettings(effect, profile)
                 DolbyConstants.dlog(TAG, "Profile set to: $profile")
             } catch (e: Exception) {
                 DolbyConstants.dlog(TAG, "Error setting current profile: ${e.message}")
@@ -688,23 +721,27 @@ class DolbyRepository private constructor(context: Context) {
             val gains = synchronized(effectLock) {
                 getOrCreateEffect().getDapParameter(DsParam.GEQ_BAND_GAINS, profile)
             }
-            
-            val tenBandGains = gains.filterIndexed { index, _ -> index % 2 == 0 }
-            val currentGainsString = tenBandGains.joinToString(",")
+            val currentGainsString = gains.joinToString(",")
+            val currentTenBandString = gains.filterIndexed { index, _ -> index % 2 == 0 }.joinToString(",")
             
             val presetValues = context.resources.getStringArray(R.array.dolby_preset_values)
             val presetNames = context.resources.getStringArray(R.array.dolby_preset_entries)
             
             presetValues.forEachIndexed { index, preset ->
-                val presetTenBand = convertTo10Band(preset)
-                if (gainsMatch(presetTenBand, currentGainsString)) {
+                if (gainsMatch(preset, currentGainsString)) {
                     return presetNames[index]
                 }
             }
             
             presetsPrefs.all.forEach { (name, value) ->
-                val presetTenBand = convertTo10Band(value.toString())
-                if (gainsMatch(presetTenBand, currentGainsString)) {
+                val rawGains = value?.toString()?.substringBefore("|") ?: return@forEach
+                val parsedCount = rawGains.split(",").size
+                val matches = if (parsedCount == 10) {
+                    gainsMatch(rawGains, currentTenBandString)
+                } else {
+                    gainsMatch(rawGains, currentGainsString)
+                }
+                if (matches) {
                     return name
                 }
             }
@@ -714,21 +751,6 @@ class DolbyRepository private constructor(context: Context) {
             DolbyConstants.dlog(TAG, "Error getting preset name: ${e.message}")
             context.getString(R.string.dolby_preset_custom)
         }
-    }
-
-    private fun convertTo10Band(gainsString: String): String {
-        val gains = gainsString.split(",").map { it.trim().toIntOrNull() ?: 0 }
-        
-        if (gains.size == 10) {
-            return gains.joinToString(",")
-        }
-        
-        if (gains.size == 20) {
-            val tenBand = gains.filterIndexed { index, _ -> index % 2 == 0 }
-            return tenBand.joinToString(",")
-        }
-        
-        return gainsString
     }
 
     private fun gainsMatch(gains1: String, gains2: String): Boolean {
