@@ -3,4 +3,4 @@ service dvs-hal-service /vendor/bin/hw/dvs-hal-service
     user mediacodec
     group camera mediadrm drmrpc
     ioprio rt 4
-    writepid /dev/cpuset/foreground/tasks
+    task_profiles ProcessCapacityHigh

@@ -80,6 +80,7 @@
             <Limit name="block-count" range="1-34560"/>
             <Limit name="blocks-per-second" min="1" max="1958400"/>
             <Limit name="bitrate" range="1-100000000"/>
+            <Limit name="frame-rate" range="1-240"/>
             <Feature name="adaptive-playback"/>
             <Limit name="concurrent-instances" max="16"/>
             <Limit name="performance-point-4096x2160" value="56"/>
