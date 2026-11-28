@@ -256,8 +256,8 @@ fun AppProfileScreen(
 
     if (showClearAllDialog) {
         ModernConfirmDialog(
-            title = "Clear All App Profiles",
-            message = "This will remove all per-app profile assignments. Apps will use the default profile.",
+            title = stringResource(R.string.app_profiles_clear_all),
+            message = stringResource(R.string.app_profiles_clear_all_message),
             icon = Icons.Default.ClearAll,
             onConfirm = {
                 viewModel.clearAllAppProfiles()
@@ -303,8 +303,9 @@ private fun AppProfileItem(
             verticalAlignment = Alignment.CenterVertically
         ) {
             app.icon?.let { icon ->
+                val imageBitmap = remember(app.packageName) { icon.toBitmap().asImageBitmap() }
                 Image(
-                    bitmap = icon.toBitmap().asImageBitmap(),
+                    bitmap = imageBitmap,
                     contentDescription = app.appName,
                     modifier = Modifier
                         .size(48.dp)
@@ -326,11 +327,12 @@ private fun AppProfileItem(
                 )
                 Spacer(modifier = Modifier.height(2.dp))
 
+                val defaultProfileLabel = stringResource(R.string.app_profiles_default)
                 val currentProfileName = if (app.assignedProfile >= 0) {
                     val index = profileValues.indexOfFirst { it.toInt() == app.assignedProfile }
-                    if (index >= 0) profiles[index] else "Default"
+                    if (index >= 0) profiles[index] else defaultProfileLabel
                 } else {
-                    "Default"
+                    defaultProfileLabel
                 }
                 
                 Text(

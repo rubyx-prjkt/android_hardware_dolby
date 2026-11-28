@@ -71,7 +71,7 @@ class AppProfileViewModel(application: Application) : AndroidViewModel(applicati
                     val profileName = getProfileName(profile)
                     ToastHelper.showToast(context, "Profile set to: $profileName")
                 }
-                loadApps()
+                updateAppProfileInState(packageName, profile)
             } catch (e: Exception) {
                 DolbyConstants.dlog(TAG, "Error setting app profile: ${e.message}")
             }
@@ -83,7 +83,7 @@ class AppProfileViewModel(application: Application) : AndroidViewModel(applicati
             try {
                 appProfileManager.removeAppProfile(packageName)
                 ToastHelper.showToast(context, "Profile removed")
-                loadApps()
+                updateAppProfileInState(packageName, -1)
             } catch (e: Exception) {
                 DolbyConstants.dlog(TAG, "Error removing app profile: ${e.message}")
             }
@@ -95,10 +95,35 @@ class AppProfileViewModel(application: Application) : AndroidViewModel(applicati
             try {
                 appProfileManager.clearAllAppProfiles()
                 ToastHelper.showToast(context, "All app profiles cleared")
-                loadApps()
+                val current = _uiState.value
+                if (!isCleared && current is AppProfileUiState.Success) {
+                    _uiState.value = current.copy(
+                        apps = current.apps.map { it.copy(assignedProfile = -1) },
+                        appsWithProfiles = emptyMap()
+                    )
+                } else {
+                    loadApps()
+                }
             } catch (e: Exception) {
                 DolbyConstants.dlog(TAG, "Error clearing app profiles: ${e.message}")
             }
+        }
+    }
+
+    private fun updateAppProfileInState(packageName: String, profile: Int) {
+        val current = _uiState.value
+        if (!isCleared && current is AppProfileUiState.Success) {
+            val updatedMap = current.appsWithProfiles.toMutableMap().apply {
+                if (profile < 0) remove(packageName) else put(packageName, profile)
+            }
+            _uiState.value = current.copy(
+                apps = current.apps.map { app ->
+                    if (app.packageName == packageName) app.copy(assignedProfile = profile) else app
+                },
+                appsWithProfiles = updatedMap
+            )
+        } else {
+            loadApps()
         }
     }
     
