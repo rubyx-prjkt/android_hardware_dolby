@@ -18,6 +18,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.booleanResource
+import androidx.compose.ui.res.integerResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
@@ -105,6 +107,13 @@ private fun ModernAdvancedSettingsContent(
     navController: NavController,
     modifier: Modifier = Modifier
 ) {
+    val volumeLevelerSupported = booleanResource(R.bool.dolby_volume_leveler_supported)
+    val stereoWideningSupported = booleanResource(R.bool.dolby_stereo_widening_supported)
+    val stereoMin = integerResource(R.integer.stereo_widening_min)
+    val stereoMax = integerResource(R.integer.stereo_widening_max)
+    val dialogueMin = integerResource(R.integer.dialogue_enhancer_min)
+    val dialogueMax = integerResource(R.integer.dialogue_enhancer_max)
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         state = listState,
@@ -226,18 +235,20 @@ private fun ModernAdvancedSettingsContent(
                 }
             }
             
-            item {
-                ModernSettingsCard(
-                    title = "Volume Leveler",
-                    icon = Icons.Default.VolumeDown
-                ) {
-                    ModernSettingSwitch(
+            if (volumeLevelerSupported) {
+                item {
+                    ModernSettingsCard(
                         title = stringResource(R.string.dolby_volume_leveler),
-                        subtitle = stringResource(R.string.dolby_volume_leveler_summary),
-                        checked = state.settings.volumeLevelerEnabled,
-                        onCheckedChange = { viewModel.setVolumeLeveler(it) },
-                        icon = Icons.Default.BarChart
-                    )
+                        icon = Icons.Default.VolumeDown
+                    ) {
+                        ModernSettingSwitch(
+                            title = stringResource(R.string.dolby_volume_leveler),
+                            subtitle = stringResource(R.string.dolby_volume_leveler_summary),
+                            checked = state.settings.volumeLevelerEnabled,
+                            onCheckedChange = { viewModel.setVolumeLeveler(it) },
+                            icon = Icons.Default.BarChart
+                        )
+                    }
                 }
             }
             
@@ -264,16 +275,18 @@ private fun ModernAdvancedSettingsContent(
                                 icon = Icons.Default.Headphones
                             )
                             
-                            AnimatedVisibility(visible = state.profileSettings.headphoneVirtualizerEnabled) {
-                                Column {
-                                    Spacer(modifier = Modifier.height(16.dp))
-                                    ModernSettingSlider(
-                                        title = stringResource(R.string.dolby_hp_virtualizer_dolby_strength),
-                                        value = state.profileSettings.stereoWideningAmount,
-                                        onValueChange = { viewModel.setStereoWidening(it.toInt()) },
-                                        valueRange = 4f..64f,
-                                        steps = 59
-                                    )
+                            if (stereoWideningSupported) {
+                                AnimatedVisibility(visible = state.profileSettings.headphoneVirtualizerEnabled) {
+                                    Column {
+                                        Spacer(modifier = Modifier.height(16.dp))
+                                        ModernSettingSlider(
+                                            title = stringResource(R.string.dolby_hp_virtualizer_dolby_strength),
+                                            value = state.profileSettings.stereoWideningAmount,
+                                            onValueChange = { viewModel.setStereoWidening(it.toInt()) },
+                                            valueRange = stereoMin.toFloat()..stereoMax.toFloat(),
+                                            steps = (stereoMax - stereoMin - 1).coerceAtLeast(0)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -300,10 +313,37 @@ private fun ModernAdvancedSettingsContent(
                                     title = stringResource(R.string.dolby_dialogue_enhancer_dolby_strength),
                                     value = state.profileSettings.dialogueEnhancerAmount,
                                     onValueChange = { viewModel.setDialogueEnhancerAmount(it.toInt()) },
-                                    valueRange = 1f..12f,
-                                    steps = 10
+                                    valueRange = dialogueMin.toFloat()..dialogueMax.toFloat(),
+                                    steps = (dialogueMax - dialogueMin - 1).coerceAtLeast(0)
                                 )
                             }
+                        }
+                    }
+                }
+            } else {
+                item {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Info,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = stringResource(R.string.dolby_adv_settings_footer),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
                         }
                     }
                 }
@@ -328,7 +368,7 @@ private fun ModernAdvancedSettingsContent(
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Text(
-                            text = stringResource(R.string.dolby_adv_settings_footer),
+                            text = stringResource(R.string.dolby_enable),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer
                         )
