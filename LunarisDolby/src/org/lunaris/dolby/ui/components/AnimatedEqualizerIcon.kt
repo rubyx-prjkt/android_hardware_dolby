@@ -7,7 +7,6 @@ package org.lunaris.dolby.ui.components
 
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -15,69 +14,8 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import kotlin.math.exp
-import kotlin.math.pow
 import kotlin.math.sin
-
-@Composable
-fun AnimatedEqualizerIconDynamic(
-    modifier: Modifier = Modifier,
-    color: Color = MaterialTheme.colorScheme.onPrimaryContainer,
-    size: Dp = 24.dp,
-    barCount: Int = 5
-) {
-    val infiniteTransition = rememberInfiniteTransition(label = "equalizer_dynamic")
-    
-    val barHeights = List(barCount) { index ->
-        infiniteTransition.animateFloat(
-            initialValue = 0.2f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(
-                    durationMillis = 800 + (index * 50),
-                    easing = FastOutSlowInEasing
-                ),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "bar_height_$index"
-        )
-    }
-
-    Canvas(modifier = modifier.size(size)) {
-        val canvasWidth = this.size.width
-        val canvasHeight = this.size.height
-        
-        val barWidths = List(barCount) { index ->
-            val normalizedPosition = index.toFloat() / (barCount - 1)
-            val centerOffset = (normalizedPosition - 0.5f) * 2
-            val widthFactor = 1.0f - (centerOffset * centerOffset).pow(0.6f)
-            val scaledWidth = 0.5f + (widthFactor * 0.5f)
-            scaledWidth
-        }
-        
-        val totalWidthFactor = barWidths.sum() + (barCount - 1) * 0.3f
-        val baseBarWidth = canvasWidth / totalWidthFactor
-        
-        var currentX = 0f
-        
-        barHeights.forEachIndexed { index, heightAnimation ->
-            val barWidth = baseBarWidth * barWidths[index]
-            val barHeight = canvasHeight * heightAnimation.value
-            val y = canvasHeight - barHeight
-
-            drawRoundRect(
-                color = color,
-                topLeft = Offset(currentX, y),
-                size = Size(barWidth, barHeight),
-                cornerRadius = CornerRadius(barWidth / 2, barWidth / 2)
-            )
-            
-            currentX += barWidth + (baseBarWidth * 0.3f)
-        }
-    }
-}
 
 private fun gaussian(x: Float, center: Float, sigma: Float): Float =
     exp(-((x - center) * (x - center)) / (2f * sigma * sigma))
@@ -90,27 +28,34 @@ fun AnimatedWaveformBanner(
     barCount: Int = 56,
     animated: Boolean = true
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "waveform_banner")
+    val phase: Float
+    val swell: Float
+    if (animated) {
+        val infiniteTransition = rememberInfiniteTransition(label = "waveform_banner")
 
-    val phase by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2f * Math.PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2600, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "waveform_phase"
-    )
+        phase = infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2f * Math.PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2600, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "waveform_phase"
+        ).value
 
-    val swell by infiniteTransition.animateFloat(
-        initialValue = 0.82f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1900, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "waveform_swell"
-    )
+        swell = infiniteTransition.animateFloat(
+            initialValue = 0.82f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1900, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "waveform_swell"
+        ).value
+    } else {
+        phase = 0f
+        swell = 0.9f
+    }
 
     Canvas(modifier = modifier) {
         val canvasWidth = size.width

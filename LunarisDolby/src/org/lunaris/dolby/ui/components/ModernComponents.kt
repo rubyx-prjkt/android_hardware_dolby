@@ -47,6 +47,10 @@ fun Modifier.squishable(
     scaleDown: Float = 0.93f
 ): Modifier {
     var isPressed by remember { mutableStateOf(false) }
+
+    LaunchedEffect(enabled) {
+        if (!enabled) isPressed = false
+    }
     
     val scale by animateFloatAsState(
         targetValue = if (isPressed && enabled) scaleDown else 1f,
@@ -75,8 +79,14 @@ fun Modifier.squishable(
                             PointerEventType.Press -> {
                                 isPressed = true
                             }
-                            PointerEventType.Release -> {
+                            PointerEventType.Release,
+                            PointerEventType.Exit -> {
                                 isPressed = false
+                            }
+                            else -> {
+                                if (event.changes.none { it.pressed }) {
+                                    isPressed = false
+                                }
                             }
                         }
                     }
