@@ -1332,7 +1332,7 @@ private fun FrequencyResponseCurve(
             )
         }
         
-        if (bandGains.isNotEmpty()) {
+        if (bandGains.size >= 2) {
             val path = Path()
             val stepX = width / (bandGains.size - 1)
             
