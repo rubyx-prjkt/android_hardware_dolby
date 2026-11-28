@@ -11,7 +11,9 @@ public class BootReceiver extends BroadcastReceiver {
             return;
         }
 
-        if (!Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) {
+        final String action = intent.getAction();
+        if (!Intent.ACTION_BOOT_COMPLETED.equals(action)
+                && !Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(action)) {
             return;
         }
 

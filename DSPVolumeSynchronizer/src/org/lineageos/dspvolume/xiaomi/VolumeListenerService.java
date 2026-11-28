@@ -1,6 +1,7 @@
 package org.lineageos.dspvolume.xiaomi;
 
 import android.app.Service;
+import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.media.AudioManager;
@@ -21,7 +22,7 @@ public class VolumeListenerService extends Service {
             IntentFilter intentFilter = new IntentFilter();
             intentFilter.addAction("android.media.VOLUME_CHANGED_ACTION");
             mReceiver = new VolumeListenerReceiver();
-            registerReceiver(mReceiver, intentFilter);
+            registerReceiver(mReceiver, intentFilter, Context.RECEIVER_NOT_EXPORTED);
             mReceiverRegistered = true;
         }
 
