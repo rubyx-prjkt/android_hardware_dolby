@@ -51,6 +51,7 @@ import org.lunaris.dolby.ui.components.*
 import org.lunaris.dolby.ui.viewmodel.EqualizerViewModel
 import org.lunaris.dolby.domain.models.*
 import org.lunaris.dolby.utils.*
+import kotlin.math.roundToInt
 
 enum class EqualizerViewMode {
     CURVE,
@@ -726,21 +727,20 @@ private fun BandTunerCard(
             Slider(
                 value = sliderValue,
                 onValueChange = { newValue ->
-                    val step = (newValue * 10).toInt()
+                    val step = (newValue * 10f).roundToInt()
                     if (step != lastHapticStep) {
                         scope.launch {
                             haptic.performHaptic(HapticFeedbackHelper.HapticIntensity.TEXTURE_TICK)
                         }
                         lastHapticStep = step
                     }
-                    sliderValue = newValue
+                    sliderValue = step / 10f
                 },
                 onValueChangeFinished = {
-                    onGainChange(index, (sliderValue * 10).toInt())
+                    onGainChange(index, (sliderValue * 10f).roundToInt())
                 },
                 enabled = enabled,
                 valueRange = -15f..15f,
-                steps = 299,
                 modifier = Modifier.fillMaxWidth(),
                 colors = SliderDefaults.colors(
                     thumbColor = MaterialTheme.colorScheme.primary,
@@ -1227,7 +1227,7 @@ fun ModernEqualizerBand(
                    else MaterialTheme.colorScheme.surfaceContainerHighest
         ) {
             Text(
-                text = "%.1f".format(sliderValue),
+                text = "%.1f".format(sliderValue + 0f),
                 style = MaterialTheme.typography.labelMediumEmphasized,
                 color = if (enabled) MaterialTheme.colorScheme.onPrimaryContainer
                        else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1238,7 +1238,7 @@ fun ModernEqualizerBand(
             value = sliderValue,
             onValueChange = { newValue ->
                 if (enabled) {
-                    val intValue = (newValue * 10).toInt() / 10
+                    val intValue = newValue.roundToInt()
                     if (intValue != lastHapticValue) {
                         scope.launch {
                             haptic.performHaptic(HapticFeedbackHelper.HapticIntensity.TEXTURE_TICK)
@@ -1250,7 +1250,7 @@ fun ModernEqualizerBand(
             },
             onValueChangeFinished = {
                 if (enabled) {
-                    onGainChange((sliderValue * 10).toInt())
+                    onGainChange((sliderValue * 10f).roundToInt())
                 }
             },
             enabled = enabled,
