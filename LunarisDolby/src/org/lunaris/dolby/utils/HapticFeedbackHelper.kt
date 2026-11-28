@@ -13,13 +13,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
-import java.util.concurrent.Executors
 
 object HapticFeedbackHelper {
-    
-    private val executor = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     
     enum class HapticIntensity(val value: Int) {
         TEXTURE_TICK(1),
@@ -30,7 +26,7 @@ object HapticFeedbackHelper {
     }
     
     suspend fun triggerVibration(context: Context, intensity: HapticIntensity) {
-        withContext(executor) {
+        withContext(Dispatchers.Default) {
             try {
                 val vibrator = getVibrator(context) ?: return@withContext
                 

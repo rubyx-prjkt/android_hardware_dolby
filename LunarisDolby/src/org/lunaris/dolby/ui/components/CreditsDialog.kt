@@ -70,6 +70,13 @@ data class TranslationEntry(
 
 private fun t(name: String, githubUsername: String = name) = Translator(name, githubUsername)
 
+private fun openUrl(context: android.content.Context, url: String) {
+    try {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    } catch (_: Exception) {
+    }
+}
+
 private fun translation(language: String, vararg translators: Translator) =
     TranslationEntry(language, translators.toList())
 
@@ -98,7 +105,7 @@ fun CreditsDialog(
         Contributor(
             name = "Kenway",
             githubUsername = "kenway214",
-            contribution = "Base & Treble Changes, EQ Tuning",
+            contribution = "Bass & Treble Changes, EQ Tuning",
             isHighlighted = true
         ),
         Contributor(
@@ -217,8 +224,7 @@ fun CreditsDialog(
                                 .fillMaxWidth()
                                 .clip(MaterialTheme.shapes.large)
                                 .clickable {
-                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(repoUrl))
-                                    context.startActivity(intent)
+                                    openUrl(context, repoUrl)
                                 },
                             shape = MaterialTheme.shapes.large,
                             colors = CardDefaults.cardColors(
@@ -353,8 +359,7 @@ fun CreditsDialog(
                                 Spacer(modifier = Modifier.height(12.dp))
                                 Button(
                                     onClick = {
-                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("$repoUrl/pulls"))
-                                        context.startActivity(intent)
+                                        openUrl(context, "$repoUrl/pulls")
                                     },
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = MaterialTheme.shapes.large,
@@ -459,8 +464,7 @@ private fun ContributorCard(
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.large)
             .clickable {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(githubUrl))
-                context.startActivity(intent)
+                openUrl(context, githubUrl)
             },
         shape = if (contributor.isHighlighted)
             MaterialTheme.shapes.extraLarge
@@ -573,8 +577,7 @@ private fun CompactTranslationCard(
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.large)
             .clickable {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(githubUrl))
-                context.startActivity(intent)
+                openUrl(context, githubUrl)
             },
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(
