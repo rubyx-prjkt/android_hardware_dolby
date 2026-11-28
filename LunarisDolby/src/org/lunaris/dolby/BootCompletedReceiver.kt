@@ -10,6 +10,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
+import android.service.notification.NotificationListenerService
 import android.util.Log
 import org.lunaris.dolby.service.AppProfileMonitorService
 import org.lunaris.dolby.service.DolbyEffectService
@@ -49,10 +50,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
     private fun requestNotificationListenerRebind(context: Context) {
         try {
             val cn = ComponentName(context, DolbyNotificationListener::class.java)
-            DolbyNotificationListener::class.java.getMethod(
-                "requestRebind",
-                ComponentName::class.java
-            ).invoke(null, cn)
+            NotificationListenerService.requestRebind(cn)
             Log.d(TAG, "Requested notification listener rebind")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to request notification listener rebind", e)
