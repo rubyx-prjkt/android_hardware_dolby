@@ -46,7 +46,6 @@ fun PresetImportExportScreen(
     val exportManager = remember { PresetExportManager(context) }
     val uiState by viewModel.uiState.collectAsState()
     var selectedPreset by remember { mutableStateOf<EqualizerPreset?>(null) }
-    var showExportOptions by remember { mutableStateOf(false) }
     var showBatchExport by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var presetToDelete by remember { mutableStateOf<EqualizerPreset?>(null) }
@@ -68,7 +67,6 @@ fun PresetImportExportScreen(
                         }
                     )
                     isLoading = false
-                    showExportOptions = false
                 }
             }
         }
@@ -90,7 +88,6 @@ fun PresetImportExportScreen(
                                 context, 
                                 "Preset '${preset.name}' imported! (${preset.bandMode.displayName})"
                             )
-                            viewModel.loadEqualizer()
                         }
                     },
                     onFailure = { e ->
@@ -143,7 +140,6 @@ fun PresetImportExportScreen(
                             context, 
                             "Imported $successCount of ${presets.size} presets"
                         )
-                        viewModel.loadEqualizer()
                     },
                     onFailure = { e ->
                         ToastHelper.showToast(context, "Batch import failed: ${e.message}")
@@ -282,7 +278,6 @@ fun PresetImportExportScreen(
                                                                 context, 
                                                                 "Preset imported from clipboard! (${preset.bandMode.displayName})"
                                                             )
-                                                            viewModel.loadEqualizer()
                                                         }
                                                     },
                                                     onFailure = { e ->
@@ -486,13 +481,11 @@ fun PresetImportExportScreen(
             message = "Are you sure you want to delete '${presetToDelete!!.name}'? This will remove it from your preset list and cannot be undone.",
             icon = Icons.Default.Delete,
             onConfirm = {
-                scope.launch {
-                    viewModel.deletePreset(presetToDelete!!)
-                    ToastHelper.showToast(context, "Preset '${presetToDelete!!.name}' deleted")
-                    viewModel.loadEqualizer()
-                    showDeleteDialog = false
-                    presetToDelete = null
-                }
+                val target = presetToDelete ?: return@ModernConfirmDialog
+                viewModel.deletePreset(target)
+                ToastHelper.showToast(context, "Preset '${target.name}' deleted")
+                showDeleteDialog = false
+                presetToDelete = null
             },
             onDismiss = {
                 showDeleteDialog = false

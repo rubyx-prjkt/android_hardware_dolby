@@ -15,9 +15,10 @@ object ToastHelper {
     private var currentToast: Toast? = null
     
     fun showToast(context: Context, message: String, duration: Int = Toast.LENGTH_SHORT) {
+        val appContext = context.applicationContext
         mainHandler.post {
             currentToast?.cancel()
-            currentToast = Toast.makeText(context, message, duration)
+            currentToast = Toast.makeText(appContext, message, duration)
             currentToast?.show()
         }
     }
