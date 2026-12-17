@@ -1,11 +1,12 @@
 type hal_dms_default, domain;
 type hal_dms_default_exec, exec_type, file_type, vendor_file_type;
-type hal_dms_hwservice, hwservice_manager_type;
 init_daemon_domain(hal_dms_default)
 
 hal_server_domain(hal_dms_default, hal_dms)
 
-allow hal_dms_default vendor_data_file:dir rw_dir_perms;
-allow hal_dms_default vendor_data_file:file create_file_perms;
+# Persistent DMS settings and tuning data.
+allow hal_dms_default vendor_dolby_data_file:dir rw_dir_perms;
+allow hal_dms_default vendor_dolby_data_file:file create_file_perms;
 
+# libdlbdsservice updates persist.vendor.audio.scenario when profiles change.
 set_prop(hal_dms_default, vendor_audio_prop)
