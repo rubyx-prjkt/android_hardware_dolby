@@ -108,90 +108,102 @@ class DolbyRepository private constructor(context: Context) {
     }
 
     private fun applyProfileSettings(effect: DolbyAudioEffect, profile: Int) {
-        try {
-            val prefs = getProfilePrefs(profile)
-            
-            prefs.getString(DolbyConstants.PREF_IEQ, null)?.toIntOrNull()?.let { ieqPreset ->
-                effect.setDapParameter(DsParam.IEQ_PRESET, ieqPreset, profile)
-            }
-            
-            if (prefs.contains(DolbyConstants.PREF_HP_VIRTUALIZER)) {
-                effect.setDapParameter(
-                    DsParam.HEADPHONE_VIRTUALIZER,
-                    prefs.getBoolean(DolbyConstants.PREF_HP_VIRTUALIZER, false),
-                    profile
-                )
-            }
-            
-            if (prefs.contains(DolbyConstants.PREF_SPK_VIRTUALIZER)) {
-                effect.setDapParameter(
-                    DsParam.SPEAKER_VIRTUALIZER,
-                    prefs.getBoolean(DolbyConstants.PREF_SPK_VIRTUALIZER, false),
-                    profile
-                )
-            }
-            
-            if (stereoWideningSupported && prefs.contains(DolbyConstants.PREF_STEREO_WIDENING)) {
-                effect.setDapParameter(
-                    DsParam.STEREO_WIDENING_AMOUNT,
-                    prefs.getInt(DolbyConstants.PREF_STEREO_WIDENING, 32),
-                    profile
-                )
-            }
-            
-            if (prefs.contains(DolbyConstants.PREF_DIALOGUE)) {
-                effect.setDapParameter(
-                    DsParam.DIALOGUE_ENHANCER_ENABLE,
-                    prefs.getBoolean(DolbyConstants.PREF_DIALOGUE, false),
-                    profile
-                )
-            }
-            
-            if (prefs.contains(DolbyConstants.PREF_DIALOGUE_AMOUNT)) {
-                effect.setDapParameter(
-                    DsParam.DIALOGUE_ENHANCER_AMOUNT,
-                    prefs.getInt(DolbyConstants.PREF_DIALOGUE_AMOUNT, 6),
-                    profile
-                )
-            }
-            
-            if (prefs.contains(DolbyConstants.PREF_BASS)) {
-                effect.setDapParameter(
-                    DsParam.BASS_ENHANCER_ENABLE,
-                    prefs.getBoolean(DolbyConstants.PREF_BASS, false),
-                    profile
-                )
-            }
-            
-            if (volumeLevelerSupported && prefs.contains(DolbyConstants.PREF_VOLUME)) {
-                effect.setDapParameter(
-                    DsParam.VOLUME_LEVELER_ENABLE,
-                    prefs.getBoolean(DolbyConstants.PREF_VOLUME, false),
-                    profile
-                )
-            }
-            
-            DolbyConstants.dlog(TAG, "Successfully restored saved settings for profile $profile")
-        } catch (e: Exception) {
-            DolbyConstants.dlog(TAG, "Failed to restore profile settings: ${e.message}")
+        val prefs = getProfilePrefs(profile)
+        
+        prefs.getString(DolbyConstants.PREF_IEQ, null)?.toIntOrNull()?.let { ieqPreset ->
+            effect.setDapParameter(DsParam.IEQ_PRESET, ieqPreset, profile)
         }
+        
+        if (prefs.contains(DolbyConstants.PREF_HP_VIRTUALIZER)) {
+            effect.setDapParameter(
+                DsParam.HEADPHONE_VIRTUALIZER,
+                prefs.getBoolean(DolbyConstants.PREF_HP_VIRTUALIZER, false),
+                profile
+            )
+        }
+        
+        if (prefs.contains(DolbyConstants.PREF_SPK_VIRTUALIZER)) {
+            effect.setDapParameter(
+                DsParam.SPEAKER_VIRTUALIZER,
+                prefs.getBoolean(DolbyConstants.PREF_SPK_VIRTUALIZER, false),
+                profile
+            )
+        }
+        
+        if (stereoWideningSupported && prefs.contains(DolbyConstants.PREF_STEREO_WIDENING)) {
+            effect.setDapParameter(
+                DsParam.STEREO_WIDENING_AMOUNT,
+                prefs.getInt(DolbyConstants.PREF_STEREO_WIDENING, 32),
+                profile
+            )
+        }
+        
+        if (prefs.contains(DolbyConstants.PREF_DIALOGUE)) {
+            effect.setDapParameter(
+                DsParam.DIALOGUE_ENHANCER_ENABLE,
+                prefs.getBoolean(DolbyConstants.PREF_DIALOGUE, false),
+                profile
+            )
+        }
+        
+        if (prefs.contains(DolbyConstants.PREF_DIALOGUE_AMOUNT)) {
+            effect.setDapParameter(
+                DsParam.DIALOGUE_ENHANCER_AMOUNT,
+                prefs.getInt(DolbyConstants.PREF_DIALOGUE_AMOUNT, 6),
+                profile
+            )
+        }
+        
+        if (prefs.contains(DolbyConstants.PREF_BASS)) {
+            effect.setDapParameter(
+                DsParam.BASS_ENHANCER_ENABLE,
+                prefs.getBoolean(DolbyConstants.PREF_BASS, false),
+                profile
+            )
+        }
+        
+        if (volumeLevelerSupported && prefs.contains(DolbyConstants.PREF_VOLUME)) {
+            effect.setDapParameter(
+                DsParam.VOLUME_LEVELER_ENABLE,
+                prefs.getBoolean(DolbyConstants.PREF_VOLUME, false),
+                profile
+            )
+        }
+        
+        DolbyConstants.dlog(TAG, "Successfully restored saved settings for profile $profile")
     }
 
     fun applySavedState() {
         synchronized(effectLock) {
             try {
-                val effect = ensureEffectControl()
-                val savedEnabled = defaultPrefs.getBoolean(DolbyConstants.PREF_ENABLE, true)
-                val runtimeEnabled = savedEnabled && !shouldBypassDolbyProcessing()
-                effect.dsOn = runtimeEnabled
-                if (runtimeEnabled) {
-                    restoreSavedProfileIfNeeded(effect)
-                } else if (savedEnabled) {
-                    DolbyConstants.dlog(TAG, "Deferring Dolby restore while communication bypass is active")
+                applySavedStateInternal()
+            } catch (e: RuntimeException) {
+                // The effect may reject parameters if control was lost; recreate once.
+                DolbyConstants.dlog(TAG, "Failed to apply saved state, recreating effect: ${e.message}")
+                try {
+                    dolbyEffect?.release()
+                } catch (releaseError: Exception) {
+                    DolbyConstants.dlog(TAG, "Error releasing stale effect: ${releaseError.message}")
                 }
-            } catch (e: Exception) {
-                DolbyConstants.dlog(TAG, "Error applying saved state: ${e.message}")
+                dolbyEffect = null
+                try {
+                    applySavedStateInternal()
+                } catch (e: RuntimeException) {
+                    DolbyConstants.dlog(TAG, "Failed to apply saved state: ${e.message}")
+                }
             }
+        }
+    }
+
+    private fun applySavedStateInternal() {
+        val effect = ensureEffectControl()
+        val savedEnabled = defaultPrefs.getBoolean(DolbyConstants.PREF_ENABLE, true)
+        val runtimeEnabled = savedEnabled && !shouldBypassDolbyProcessing()
+        effect.dsOn = runtimeEnabled
+        if (runtimeEnabled) {
+            restoreSavedProfileIfNeeded(effect)
+        } else if (savedEnabled) {
+            DolbyConstants.dlog(TAG, "Deferring Dolby restore while communication bypass is active")
         }
     }
 
@@ -282,19 +294,15 @@ class DolbyRepository private constructor(context: Context) {
     }
 
     private fun restoreProfilePreset(effect: DolbyAudioEffect, profile: Int) {
-        try {
-            val prefs = getProfilePrefs(profile)
-            val savedPresetGains = prefs.getString(DolbyConstants.PREF_PRESET, null)
-            
-            if (savedPresetGains != null) {
-                val gains = savedPresetGains.split(",").mapNotNull { it.toIntOrNull() }.toIntArray()
-                if (gains.size == 20) {
-                    effect.setDapParameter(DsParam.GEQ_BAND_GAINS, gains, profile)
-                    DolbyConstants.dlog(TAG, "Restored preset for profile $profile")
-                }
+        val prefs = getProfilePrefs(profile)
+        val savedPresetGains = prefs.getString(DolbyConstants.PREF_PRESET, null)
+        
+        if (savedPresetGains != null) {
+            val gains = savedPresetGains.split(",").mapNotNull { it.toIntOrNull() }.toIntArray()
+            if (gains.size == 20) {
+                effect.setDapParameter(DsParam.GEQ_BAND_GAINS, gains, profile)
+                DolbyConstants.dlog(TAG, "Restored preset for profile $profile")
             }
-        } catch (e: Exception) {
-            DolbyConstants.dlog(TAG, "Failed to restore preset for profile $profile: ${e.message}")
         }
     }
 
