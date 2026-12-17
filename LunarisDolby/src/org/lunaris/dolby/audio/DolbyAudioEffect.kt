@@ -42,8 +42,11 @@ class DolbyAudioEffect(priority: Int, audioSession: Int) : AudioEffect(
             checkStatus(setParameter(EFFECT_PARAM_CPDP_VALUES, buf))
         } catch (e: UnsupportedOperationException) {
             Log.w(TAG, "AudioEffect parameter operation unsupported: ${e.message}")
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Error setting int param", e)
+            if (e is RuntimeException) throw e
+            throw RuntimeException("Error setting int param", e)
         }
     }
 
@@ -81,8 +84,13 @@ class DolbyAudioEffect(priority: Int, audioSession: Int) : AudioEffect(
             int32ToByteArray(param.id, buf, 12)
             int32ArrayToByteArray(values, buf, 16)
             checkStatus(setParameter(EFFECT_PARAM_CPDP_VALUES, buf))
+        } catch (e: UnsupportedOperationException) {
+            Log.w(TAG, "AudioEffect parameter operation unsupported: ${e.message}")
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Failed to set DAP parameter: ${e.message}")
+            if (e is RuntimeException) throw e
+            throw RuntimeException("Failed to set DAP parameter", e)
         }
     }
 
