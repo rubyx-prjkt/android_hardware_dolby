@@ -19,7 +19,12 @@ import java.io.*
 class PresetExportManager(private val context: Context) {
 
     companion object {
+        private const val MIN_PRESET_FILE_VERSION = 1
         private const val PRESET_FILE_VERSION = 2
+        private const val MAX_PRESET_NAME_LENGTH = 50
+        private const val MAX_PRESET_JSON_CHARS = 64 * 1024
+        private const val MAX_MULTI_PRESET_FILE_CHARS = 4 * 1024 * 1024
+        private const val MAX_PRESETS_PER_FILE = 1000
         private const val FILE_EXTENSION = ".ldp"
         private const val MIME_TYPE = "application/json"
     }
@@ -45,45 +50,97 @@ class PresetExportManager(private val context: Context) {
     }
 
     suspend fun importPresetFromJson(jsonString: String): EqualizerPreset = withContext(Dispatchers.IO) {
-        val json = JSONObject(jsonString)
-        
-        val version = json.optInt("version", 1)
-        if (version > PRESET_FILE_VERSION) {
-            throw IllegalArgumentException("Preset version not supported")
+        if (jsonString.length > MAX_PRESET_JSON_CHARS) {
+            throw IllegalArgumentException("Preset JSON is too large")
         }
+        parsePresetJson(JSONObject(jsonString))
+    }
+
+    private fun parsePresetJson(json: JSONObject): EqualizerPreset {
+        validateVersion(json)
         val name = json.getString("name").trim()
         if (name.isEmpty()) {
             throw IllegalArgumentException("Preset name cannot be empty")
         }
+        if (name.length > MAX_PRESET_NAME_LENGTH) {
+            throw IllegalArgumentException("Preset name is too long")
+        }
         val bandMode = if (json.has("bandMode")) {
-            BandMode.fromValue(json.getString("bandMode"))
+            val bandModeValue = json.getString("bandMode")
+            BandMode.values().firstOrNull { it.value == bandModeValue }
+                ?: throw IllegalArgumentException("Unsupported band mode: $bandModeValue")
         } else {
             BandMode.TEN_BAND
         }
+        if (json.has("bandCount") && json.getInt("bandCount") != bandMode.bandCount) {
+            throw IllegalArgumentException(
+                "Band count metadata mismatch: expected ${bandMode.bandCount}, got ${json.getInt("bandCount")}"
+            )
+        }
         
         val gainsArray = json.getJSONArray("bandGains")
+        val expectedFrequencies = expectedFrequenciesFor(bandMode)
+        val expectedCount = expectedFrequencies.size
+        if (gainsArray.length() != expectedCount) {
+            throw IllegalArgumentException(
+                "Band count mismatch: expected $expectedCount, got ${gainsArray.length()}"
+            )
+        }
+        
         val bandGains = mutableListOf<BandGain>()
-        for (i in 0 until gainsArray.length()) {
+        for (i in 0 until expectedCount) {
             val gainObj = gainsArray.getJSONObject(i)
+            if (gainObj.isNull("frequency") || gainObj.isNull("gain")) {
+                throw IllegalArgumentException("Band $i is missing frequency or gain")
+            }
+            val frequency = gainObj.getInt("frequency")
+            val expectedFrequency = expectedFrequencies[i]
+            if (frequency != expectedFrequency) {
+                throw IllegalArgumentException(
+                    "Band $i frequency mismatch: expected $expectedFrequency, got $frequency"
+                )
+            }
             bandGains.add(BandGain(
-                frequency = gainObj.getInt("frequency"),
+                frequency = frequency,
                 gain = gainObj.getInt("gain").coerceIn(-150, 150)
             ))
         }
         
-        val expectedCount = bandMode.bandCount
-        if (bandGains.size != expectedCount) {
-            throw IllegalArgumentException(
-                "Band count mismatch: expected $expectedCount, got ${bandGains.size}"
-            )
-        }
-        
-        EqualizerPreset(
+        return EqualizerPreset(
             name = name,
             bandGains = bandGains,
             isUserDefined = true,
             bandMode = bandMode
         )
+    }
+
+    private fun validateVersion(json: JSONObject) {
+        val version = if (json.has("version")) json.getInt("version") else MIN_PRESET_FILE_VERSION
+        if (version < MIN_PRESET_FILE_VERSION || version > PRESET_FILE_VERSION) {
+            throw IllegalArgumentException("Preset version not supported")
+        }
+    }
+
+    private fun expectedFrequenciesFor(bandMode: BandMode): List<Int> {
+        return when (bandMode) {
+            BandMode.TEN_BAND -> DolbyRepository.BAND_FREQUENCIES_10
+            BandMode.FIFTEEN_BAND -> DolbyRepository.BAND_FREQUENCIES_15
+            BandMode.TWENTY_BAND -> DolbyRepository.BAND_FREQUENCIES_20
+        }
+    }
+
+    private fun readLimitedText(reader: BufferedReader, maxChars: Int): String {
+        val builder = StringBuilder()
+        val buffer = CharArray(4096)
+        while (true) {
+            val count = reader.read(buffer)
+            if (count < 0) break
+            if (builder.length + count > maxChars) {
+                throw IllegalArgumentException("Preset file is too large")
+            }
+            builder.append(buffer, 0, count)
+        }
+        return builder.toString()
     }
 
     suspend fun exportPresetToFile(preset: EqualizerPreset, uri: Uri): Result<Unit> = 
@@ -108,7 +165,7 @@ class PresetExportManager(private val context: Context) {
             try {
                 val json = context.contentResolver.openInputStream(uri)?.use { inputStream ->
                     BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8)).use { reader ->
-                        reader.readText()
+                        readLimitedText(reader, MAX_PRESET_JSON_CHARS)
                     }
                 } ?: throw IOException("Cannot open file")
                 val preset = importPresetFromJson(json)
@@ -153,11 +210,20 @@ class PresetExportManager(private val context: Context) {
             try {
                 val json = context.contentResolver.openInputStream(uri)?.use { inputStream ->
                     BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8)).use { reader ->
-                        reader.readText()
+                        readLimitedText(reader, MAX_MULTI_PRESET_FILE_CHARS)
                     }
                 } ?: throw IOException("Cannot open file")
                 val jsonObject = JSONObject(json)
+                validateVersion(jsonObject)
                 val presetsArray = jsonObject.getJSONArray("presets")
+                if (presetsArray.length() > MAX_PRESETS_PER_FILE) {
+                    throw IllegalArgumentException("Preset file contains too many presets")
+                }
+                if (jsonObject.has("count") && jsonObject.getInt("count") != presetsArray.length()) {
+                    throw IllegalArgumentException(
+                        "Preset count mismatch: expected ${jsonObject.getInt("count")}, got ${presetsArray.length()}"
+                    )
+                }
                 val presets = mutableListOf<EqualizerPreset>()
                 for (i in 0 until presetsArray.length()) {
                     val presetJson = presetsArray.getJSONObject(i).toString()
