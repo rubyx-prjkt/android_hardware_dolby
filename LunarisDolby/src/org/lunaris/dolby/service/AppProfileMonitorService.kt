@@ -80,10 +80,15 @@ class AppProfileMonitorService : Service() {
         val persisted = prefs.getInt(PREF_ORIGINAL_PROFILE, -1)
         if (persisted >= 0) {
             originalProfile = persisted
-            DolbyConstants.dlog(TAG, "Recovered original profile from prefs: $originalProfile")
+            isAppProfileApplied = prefs.getBoolean(PREF_APP_PROFILE_APPLIED, false)
+            DolbyConstants.dlog(TAG, "Recovered original profile from prefs: $originalProfile (applied: $isAppProfileApplied)")
         } else {
             originalProfile = prefs.getString(DolbyConstants.PREF_PROFILE, "0")?.toIntOrNull() ?: 0
-            prefs.edit().putInt(PREF_ORIGINAL_PROFILE, originalProfile).apply()
+            isAppProfileApplied = false
+            prefs.edit()
+                .putInt(PREF_ORIGINAL_PROFILE, originalProfile)
+                .putBoolean(PREF_APP_PROFILE_APPLIED, false)
+                .apply()
             DolbyConstants.dlog(TAG, "Captured original profile: $originalProfile")
         }
         hasOriginalProfile = true
@@ -97,10 +102,33 @@ class AppProfileMonitorService : Service() {
         }
     }
 
-    private fun stopMonitoring(stopService: Boolean = true) {
-        getSharedPreferences("dolby_prefs", Context.MODE_PRIVATE)
-            .edit().remove(PREF_ORIGINAL_PROFILE).apply()
+    private fun restoreOriginalProfileIfNeeded(reason: String) {
+        if (!isAppProfileApplied || !hasOriginalProfile || originalProfile < 0) {
+            DolbyConstants.dlog(TAG, "No app profile active to restore ($reason, applied=$isAppProfileApplied, hasOriginal=$hasOriginalProfile, profile=$originalProfile)")
+            return
+        }
 
+        val prefs = getSharedPreferences("dolby_prefs", Context.MODE_PRIVATE)
+        val currentProfile = prefs.getString(DolbyConstants.PREF_PROFILE, "0")?.toIntOrNull() ?: 0
+        if (currentProfile != originalProfile) {
+            DolbyConstants.dlog(TAG, "Restoring original profile $originalProfile ($reason, current: $currentProfile)")
+            dolbyRepository.setCurrentProfile(originalProfile)
+        } else {
+            DolbyConstants.dlog(TAG, "Already on original profile $originalProfile ($reason)")
+        }
+
+        isAppProfileApplied = false
+        prefs.edit().putBoolean(PREF_APP_PROFILE_APPLIED, false).apply()
+
+        val restoredProfile = prefs.getString(DolbyConstants.PREF_PROFILE, "0")?.toIntOrNull() ?: 0
+        if (restoredProfile != originalProfile) {
+            DolbyConstants.dlog(TAG, "WARNING: Profile restoration mismatch! Expected: $originalProfile, Got: $restoredProfile")
+        } else {
+            DolbyConstants.dlog(TAG, "Profile restored successfully")
+        }
+    }
+
+    private fun stopMonitoring(stopService: Boolean = true) {
         if (isMonitoring) {
             isMonitoring = false
             handler.removeCallbacks(checkForegroundAppRunnable)
@@ -110,26 +138,18 @@ class AppProfileMonitorService : Service() {
                 pendingSwitchRunnable = null
             }
             
-            if (isAppProfileApplied && hasOriginalProfile && originalProfile >= 0) {
-                DolbyConstants.dlog(TAG, "Restoring original profile: $originalProfile")
-                dolbyRepository.setCurrentProfile(originalProfile)
-                isAppProfileApplied = false
-                
-                val prefs = getSharedPreferences("dolby_prefs", Context.MODE_PRIVATE)
-                val currentProfile = prefs.getString(DolbyConstants.PREF_PROFILE, "0")?.toIntOrNull() ?: 0
-                if (currentProfile != originalProfile) {
-                    DolbyConstants.dlog(TAG, "WARNING: Profile restoration mismatch! Expected: $originalProfile, Got: $currentProfile")
-                } else {
-                    DolbyConstants.dlog(TAG, "Profile restored successfully")
-                }
-            } else {
-                DolbyConstants.dlog(TAG, "No app profile active to restore (applied=$isAppProfileApplied, hasOriginal=$hasOriginalProfile, profile=$originalProfile)")
-            }
-            
             DolbyConstants.dlog(TAG, "Stopped monitoring foreground app")
         }
 
         if (stopService) {
+            restoreOriginalProfileIfNeeded("monitoring stopped")
+            getSharedPreferences("dolby_prefs", Context.MODE_PRIVATE)
+                .edit()
+                .remove(PREF_ORIGINAL_PROFILE)
+                .putBoolean(PREF_APP_PROFILE_APPLIED, false)
+                .apply()
+            hasOriginalProfile = false
+            isAppProfileApplied = false
             stopSelf()
         }
     }
@@ -158,7 +178,17 @@ class AppProfileMonitorService : Service() {
             val headphoneOnlyMode = prefs.getBoolean("app_profile_headphone_only", false)
             
             if (headphoneOnlyMode && !isHeadphoneConnected()) {
-                DolbyConstants.dlog(TAG, "Headphone-only mode enabled but no headphones connected, skipping profile switch")
+                if (isAppProfileApplied) {
+                    DolbyConstants.dlog(TAG, "Headphones disconnected, restoring original profile")
+                    restoreOriginalProfileIfNeeded("headphones disconnected")
+                } else {
+                    DolbyConstants.dlog(TAG, "Headphone-only mode enabled but no headphones connected, skipping profile switch")
+                }
+                lastPackageName.set(null)
+                synchronized(this) {
+                    pendingSwitchRunnable?.let { switchHandler.removeCallbacks(it) }
+                    pendingSwitchRunnable = null
+                }
                 return
             }
             
@@ -177,8 +207,11 @@ class AppProfileMonitorService : Service() {
                 pendingSwitchRunnable = Runnable {
                     synchronized(this) {
                         try {
-                            if (headphoneOnlyMode && !isHeadphoneConnected()) {
+                            val headphoneOnly = prefs.getBoolean("app_profile_headphone_only", false)
+                            if (headphoneOnly && !isHeadphoneConnected()) {
                                 DolbyConstants.dlog(TAG, "Headphones disconnected, aborting profile switch")
+                                lastPackageName.set(null)
+                                restoreOriginalProfileIfNeeded("headphones disconnected")
                                 return@Runnable
                             }
                             
@@ -188,12 +221,16 @@ class AppProfileMonitorService : Service() {
                             if (assignedProfile >= 0) {
                                 if (!isAppProfileApplied) {
                                     originalProfile = prefs.getString(DolbyConstants.PREF_PROFILE, "0")?.toIntOrNull() ?: 0
-                                    prefs.edit().putInt(PREF_ORIGINAL_PROFILE, originalProfile).apply()
+                                    prefs.edit()
+                                        .putInt(PREF_ORIGINAL_PROFILE, originalProfile)
+                                        .putBoolean(PREF_APP_PROFILE_APPLIED, true)
+                                        .apply()
                                     hasOriginalProfile = true
                                 }
                                 DolbyConstants.dlog(TAG, "Switching to profile $assignedProfile for $packageName")
                                 dolbyRepository.setCurrentProfile(assignedProfile)
                                 isAppProfileApplied = true
+                                prefs.edit().putBoolean(PREF_APP_PROFILE_APPLIED, true).apply()
                                 DolbyConstants.dlog(TAG, "App profile active - original profile remains: $originalProfile")
                                 
                                 if (showToasts) {
@@ -205,19 +242,7 @@ class AppProfileMonitorService : Service() {
                                     )
                                 }
                             } else {
-                                if (isAppProfileApplied && hasOriginalProfile && originalProfile >= 0) {
-                                    val currentProfile = prefs.getString(DolbyConstants.PREF_PROFILE, "0")?.toIntOrNull() ?: 0
-                                    
-                                    if (currentProfile != originalProfile) {
-                                        DolbyConstants.dlog(TAG, "Restoring original profile $originalProfile for $packageName (current: $currentProfile)")
-                                        dolbyRepository.setCurrentProfile(originalProfile)
-                                    } else {
-                                        DolbyConstants.dlog(TAG, "Already on original profile $originalProfile, no change needed")
-                                    }
-                                    isAppProfileApplied = false
-                                } else {
-                                    DolbyConstants.dlog(TAG, "No app profile active to restore (applied=$isAppProfileApplied, hasOriginal=$hasOriginalProfile, profile=$originalProfile)")
-                                }
+                                restoreOriginalProfileIfNeeded("foreground app $packageName")
                             }
                         } catch (e: Exception) {
                             Log.e(TAG, "Error switching profile", e)
@@ -239,7 +264,7 @@ class AppProfileMonitorService : Service() {
         val usageStatsManager = getSystemService(UsageStatsManager::class.java) ?: return null
         val currentTime = System.currentTimeMillis()
         
-        val usageEvents = usageStatsManager.queryEvents(currentTime - EVENT_QUERY_WINDOW, currentTime)
+        val usageEvents = usageStatsManager.queryEvents(currentTime - EVENT_QUERY_WINDOW, currentTime) ?: return null
         val event = UsageEvents.Event()
         
         var lastPackage: String? = null
@@ -247,7 +272,10 @@ class AppProfileMonitorService : Service() {
         while (usageEvents.hasNextEvent()) {
             usageEvents.getNextEvent(event)
             if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
-                lastPackage = event.packageName
+                val resumedPackage = event.packageName
+                if (!resumedPackage.isNullOrEmpty()) {
+                    lastPackage = resumedPackage
+                }
             }
         }
         
@@ -288,11 +316,12 @@ class AppProfileMonitorService : Service() {
     companion object {
         private const val TAG = "AppProfileMonitor"
         private const val CHECK_INTERVAL = 2000L
-        private const val EVENT_QUERY_WINDOW = CHECK_INTERVAL + 500L
+        private const val EVENT_QUERY_WINDOW = CHECK_INTERVAL * 5
         private const val SWITCH_DELAY = 300L
 
         private const val PREF_MONITORING_ENABLED = "app_profile_monitoring_enabled"
         private const val PREF_ORIGINAL_PROFILE = "app_profile_original_profile"
+        private const val PREF_APP_PROFILE_APPLIED = "app_profile_applied"
 
         const val ACTION_START_MONITORING = "org.lunaris.dolby.START_MONITORING"
         const val ACTION_STOP_MONITORING = "org.lunaris.dolby.STOP_MONITORING"
