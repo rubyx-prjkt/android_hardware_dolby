@@ -67,7 +67,9 @@ class DolbyRepository private constructor(context: Context) {
                 dolbyEffect = null
                 effect = createDolbyEffect()
                 dolbyEffect = effect
-                if (!shouldBypassDolbyProcessing()) {
+                val bypass = shouldBypassDolbyProcessing()
+                effect.dsOn = defaultPrefs.getBoolean(DolbyConstants.PREF_ENABLE, true) && !bypass
+                if (!bypass) {
                     restoreSavedProfileIfNeeded(effect)
                 }
             }
