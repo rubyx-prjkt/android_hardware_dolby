@@ -91,6 +91,7 @@
     <string name="dolby_preset_movie">Movie</string>
     <string name="dolby_preset_rb">R&amp;B</string>
     <string name="dolby_preset_vocal">Vocal Booster</string>
+    <string name="dolby_preset_rubyx">Rubyx Speaker</string>
     <string name="dolby_preset_custom">Custom</string>
     <string name="equalizer">Equalizer</string>
     <string name="advanced">Advanced</string>
@@ -201,6 +202,12 @@
     <string name="app_profile_conflict_toast">Per-device memory disabled — incompatible with per-app profiles</string>
     <string name="app_profile_conflict_summary">⚠ Disabled while per-app profiles are active — they conflict</string>
     <string name="device_state_memory_section_title">Audio Device Memory</string>
+    <string name="auto_preset_title">Auto-select speaker preset</string>
+    <string name="auto_preset_summary">Apply the Rubyx speaker preset when using the phone speaker</string>
+    <string name="device_state_snapshots_title">Remembered device snapshots</string>
+    <string name="device_state_snapshots_summary">%1$d saved device configurations</string>
+    <string name="device_state_snapshots_clear">Clear</string>
+    <string name="device_state_snapshots_cleared">Cleared %1$d device snapshots</string>
 
     <!-- AutoEQ Profile -->
     <string name="dolby_autoeq_title">Apply AutoEQ Profile</string>

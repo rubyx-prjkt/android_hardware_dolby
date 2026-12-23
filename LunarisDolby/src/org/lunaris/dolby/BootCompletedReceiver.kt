@@ -24,9 +24,15 @@ class BootCompletedReceiver : BroadcastReceiver() {
             Intent.ACTION_LOCKED_BOOT_COMPLETED,
             Intent.ACTION_BOOT_COMPLETED -> {
                 try {
-                    DolbyEffectService.start(context)
-                    
                     val prefs = context.getSharedPreferences("dolby_prefs", Context.MODE_PRIVATE)
+                    val isDeviceMemory = prefs.getBoolean(
+                        DolbyConstants.PREF_DEVICE_STATE_MEMORY,
+                        !prefs.getBoolean("app_profile_monitoring_enabled", false)
+                    )
+                    if (prefs.getBoolean(DolbyConstants.PREF_ENABLE, true) || isDeviceMemory) {
+                        DolbyEffectService.start(context)
+                    }
+
                     if (prefs.getBoolean("app_profile_monitoring_enabled", false)) {
                         AppProfileMonitorService.startMonitoring(context)
                     }

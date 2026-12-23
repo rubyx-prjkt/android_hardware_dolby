@@ -15,12 +15,13 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.AudioPlaybackConfiguration
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
-import android.os.Looper
 import android.util.Log
 import org.lunaris.dolby.DolbyConstants
 import org.lunaris.dolby.data.DeviceStateManager
 import org.lunaris.dolby.data.DolbyRepository
+import java.util.concurrent.Executor
 
 class DolbyEffectService : Service() {
 
@@ -29,14 +30,22 @@ class DolbyEffectService : Service() {
         getSharedPreferences("dolby_prefs", Context.MODE_PRIVATE)
     }
     private val isDeviceStateMemoryEnabled: Boolean
-        get() = dolbyPrefs.getBoolean(DolbyConstants.PREF_DEVICE_STATE_MEMORY, false)
-    private val handler = Handler(Looper.getMainLooper())
+        get() = dolbyPrefs.getBoolean(
+            DolbyConstants.PREF_DEVICE_STATE_MEMORY,
+            !dolbyPrefs.getBoolean("app_profile_monitoring_enabled", false)
+        )
+    private val isAutoPresetEnabled: Boolean
+        get() = dolbyPrefs.getBoolean(DolbyConstants.PREF_AUTO_PRESET, true)
+
+    private lateinit var workerThread: HandlerThread
+    private lateinit var workerHandler: Handler
+    private lateinit var workerExecutor: Executor
     private lateinit var repository: DolbyRepository
     private lateinit var deviceStateManager: DeviceStateManager
     private var previousActiveDevice: AudioDeviceInfo? = null
     private var hadActivePlayback = false
     private var communicationBypassActive = false
-    private var deviceChangePendingDuringCommunication = false
+    private var initialized = false
 
     private val restoreAfterCommunication = object : Runnable {
         override fun run() {
@@ -44,25 +53,27 @@ class DolbyEffectService : Service() {
 
             if (audioManager.mode != AudioManager.MODE_NORMAL) {
                 Log.d(TAG, "Audio mode is ${audioManager.mode}, delaying Dolby restore")
-                handler.postDelayed(this, COMMUNICATION_RESTORE_RETRY_MS)
+                workerHandler.postDelayed(this, COMMUNICATION_RESTORE_RETRY_MS)
                 return
-            }
-
-            if (deviceChangePendingDuringCommunication) {
-                Log.d(TAG, "Applying deferred output-device state after communication")
             }
 
             Log.d(TAG, "Communication route settle window ended, restoring Dolby state")
             repository.setCommunicationBypassActive(false)
             communicationBypassActive = false
-            restoreCurrentDeviceState()
-            deviceChangePendingDuringCommunication = false
+
+            val currentDevice = getCurrentOutputDevice()
+            if (currentDevice?.id != previousActiveDevice?.id) {
+                handleDeviceChange()
+            } else {
+                repository.updateSpeakerState()
+                repository.applySavedState()
+            }
         }
     }
 
     private val modeChangedListener = AudioManager.OnModeChangedListener { mode ->
         Log.d(TAG, "Audio mode changed: $mode")
-        handler.removeCallbacks(restoreAfterCommunication)
+        workerHandler.removeCallbacks(restoreAfterCommunication)
 
         if (isCommunicationMode(mode)) {
             enterCommunicationBypass()
@@ -71,7 +82,7 @@ class DolbyEffectService : Service() {
                 TAG,
                 "Communication ended, keeping Dolby bypassed for ${COMMUNICATION_RESTORE_DELAY_MS}ms"
             )
-            handler.postDelayed(restoreAfterCommunication, COMMUNICATION_RESTORE_DELAY_MS)
+            workerHandler.postDelayed(restoreAfterCommunication, COMMUNICATION_RESTORE_DELAY_MS)
         }
     }
 
@@ -79,8 +90,7 @@ class DolbyEffectService : Service() {
         override fun onAudioDevicesAdded(addedDevices: Array<AudioDeviceInfo>) {
             Log.d(TAG, "Devices added: ${addedDevices.map { it.debugString() }}")
             if (communicationBypassActive) {
-                deviceChangePendingDuringCommunication = true
-                Log.d(TAG, "Deferring device restore while communication bypass is active")
+                Log.d(TAG, "Deferring device state change while communication bypass is active")
                 return
             }
             handleDeviceChange()
@@ -89,11 +99,9 @@ class DolbyEffectService : Service() {
         override fun onAudioDevicesRemoved(removedDevices: Array<AudioDeviceInfo>) {
             Log.d(TAG, "Devices removed: ${removedDevices.map { it.debugString() }}")
             if (communicationBypassActive) {
-                deviceChangePendingDuringCommunication = true
                 Log.d(TAG, "Skipping device snapshot while communication bypass is active")
                 return
             }
-
             handleDeviceChange()
         }
     }
@@ -118,25 +126,19 @@ class DolbyEffectService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        workerThread = HandlerThread("DolbyEffectService").apply { start() }
+        workerHandler = Handler(workerThread.looper)
+        workerExecutor = Executor { runnable -> workerHandler.post(runnable) }
         repository = DolbyRepository.getInstance(this)
         deviceStateManager = DeviceStateManager(this)
 
         communicationBypassActive = isCommunicationMode(audioManager.mode)
         repository.setCommunicationBypassActive(communicationBypassActive)
+        previousActiveDevice = getCurrentOutputDevice()
 
-        val currentDevice = getCurrentOutputDevice()
-        previousActiveDevice = currentDevice
-
-        if (communicationBypassActive) {
-            Log.d(TAG, "Service started in communication mode, bypassing Dolby")
-            repository.applySavedState()
-        } else {
-            restoreCurrentDeviceState()
-        }
-
-        audioManager.registerAudioDeviceCallback(audioDeviceCallback, handler)
-        audioManager.registerAudioPlaybackCallback(playbackCallback, handler)
-        audioManager.addOnModeChangedListener(mainExecutor, modeChangedListener)
+        audioManager.registerAudioDeviceCallback(audioDeviceCallback, workerHandler)
+        audioManager.registerAudioPlaybackCallback(playbackCallback, workerHandler)
+        audioManager.addOnModeChangedListener(workerExecutor, modeChangedListener)
         Log.d(TAG, "Dolby effect service created")
     }
 
@@ -155,33 +157,38 @@ class DolbyEffectService : Service() {
             mode == AudioManager.MODE_IN_CALL
     }
 
-    private fun restoreCurrentDeviceState() {
+    private fun initializeCurrentDevice() {
+        initialized = true
+        if (communicationBypassActive) {
+            Log.d(TAG, "Service started in communication mode, bypassing Dolby")
+            repository.applySavedState()
+            return
+        }
+
         val currentDevice = getCurrentOutputDevice()
+        previousActiveDevice = currentDevice
+        repository.updateSpeakerState()
 
-        if (currentDevice != null) {
-            previousActiveDevice = currentDevice
-            repository.updateSpeakerState()
-
-            if (isDeviceStateMemoryEnabled) {
-                val key = deviceStateManager.deviceKey(currentDevice)
-                Log.d(TAG, "Restoring current device after communication: $key")
-                val restored = deviceStateManager.restoreSnapshot(key, repository)
-                if (!restored) {
-                    repository.applySavedState()
+        if (currentDevice != null && isDeviceStateMemoryEnabled) {
+            val key = deviceStateManager.deviceKey(currentDevice)
+            Log.d(TAG, "Initializing device state for: $key")
+            val restored = deviceStateManager.restoreSnapshot(key, repository)
+            if (!restored) {
+                if (isAutoPresetEnabled) {
+                    repository.getAutoPresetResId(currentDevice)?.let { presetResId ->
+                        repository.applyBuiltInPresetToAllProfiles(presetResId)
+                    }
                 }
-            } else {
                 repository.applySavedState()
+                deviceStateManager.saveSnapshot(key, repository)
             }
         } else {
-            repository.updateSpeakerState()
             repository.applySavedState()
-            previousActiveDevice = null
         }
     }
 
     private fun handleDeviceChange() {
         if (communicationBypassActive) {
-            deviceChangePendingDuringCommunication = true
             Log.d(TAG, "Deferring device change while communication bypass is active")
             return
         }
@@ -208,8 +215,19 @@ class DolbyEffectService : Service() {
                 Log.d(TAG, "Restoring snapshot for new device: $newKey")
                 val restored = deviceStateManager.restoreSnapshot(newKey, repository)
                 if (!restored) {
-                    Log.d(TAG, "First time device, applying saved state as base")
+                    Log.d(TAG, "First time device, applying default state")
+                    val autoPresetResId = if (isAutoPresetEnabled) {
+                        repository.getAutoPresetResId(newDevice)
+                    } else {
+                        null
+                    }
+                    if (autoPresetResId != null) {
+                        repository.applyBuiltInPresetToAllProfiles(autoPresetResId)
+                    } else if (oldDevice != null) {
+                        repository.resetEqualizerGainsAllProfiles()
+                    }
                     repository.applySavedState()
+                    deviceStateManager.saveSnapshot(newKey, repository)
                 }
             } else {
                 Log.d(TAG, "Device state memory disabled, applying saved state")
@@ -256,30 +274,44 @@ class DolbyEffectService : Service() {
         "name=$productName,type=$type,id=$id,address=$address,isSink=$isSink"
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (isCommunicationMode(audioManager.mode)) {
-            enterCommunicationBypass()
-        } else if (!communicationBypassActive) {
-            repository.applySavedState()
+        val skipSnapshotRestore = intent?.getBooleanExtra(EXTRA_SKIP_SNAPSHOT_RESTORE, false) == true
+        workerHandler.post {
+            if (isCommunicationMode(audioManager.mode)) {
+                initialized = true
+                enterCommunicationBypass()
+            } else if (skipSnapshotRestore) {
+                initialized = true
+                val currentDevice = getCurrentOutputDevice()
+                previousActiveDevice = currentDevice
+                repository.updateSpeakerState()
+                repository.applySavedState()
+                if (currentDevice != null && isDeviceStateMemoryEnabled) {
+                    deviceStateManager.saveSnapshot(deviceStateManager.deviceKey(currentDevice), repository)
+                }
+            } else if (!initialized) {
+                initializeCurrentDevice()
+            } else if (!communicationBypassActive) {
+                repository.applySavedState()
+            }
         }
         return START_STICKY
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        handler.removeCallbacks(restoreAfterCommunication)
+        audioManager.removeOnModeChangedListener(modeChangedListener)
+        audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
+        audioManager.unregisterAudioPlaybackCallback(playbackCallback)
 
+        workerHandler.removeCallbacksAndMessages(null)
         if (!communicationBypassActive && isDeviceStateMemoryEnabled) {
             previousActiveDevice?.let { device ->
                 val key = deviceStateManager.deviceKey(device)
                 deviceStateManager.saveSnapshot(key, repository)
             }
         }
-
-        audioManager.removeOnModeChangedListener(modeChangedListener)
-        audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
-        audioManager.unregisterAudioPlaybackCallback(playbackCallback)
         repository.setCommunicationBypassActive(false)
-        handler.removeCallbacksAndMessages(null)
+        workerThread.quitSafely()
         Log.d(TAG, "Dolby effect service destroyed")
     }
 
@@ -289,14 +321,17 @@ class DolbyEffectService : Service() {
         private const val TAG = "DolbyEffectService"
         private const val COMMUNICATION_RESTORE_DELAY_MS = 8_000L
         private const val COMMUNICATION_RESTORE_RETRY_MS = 1_000L
+        private const val EXTRA_SKIP_SNAPSHOT_RESTORE = "skip_snapshot_restore"
 
         private val ATTRIBUTES_MEDIA = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
             .build()
 
-        fun start(context: Context) {
-            val intent = Intent(context, DolbyEffectService::class.java)
+        fun start(context: Context, skipSnapshotRestore: Boolean = false) {
+            val intent = Intent(context, DolbyEffectService::class.java).apply {
+                putExtra(EXTRA_SKIP_SNAPSHOT_RESTORE, skipSnapshotRestore)
+            }
             context.startService(intent)
         }
 

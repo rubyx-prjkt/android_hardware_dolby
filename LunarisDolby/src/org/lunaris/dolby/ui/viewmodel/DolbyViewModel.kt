@@ -29,6 +29,7 @@ class DolbyViewModel(application: Application) : AndroidViewModel(application) {
     
     private var speakerStateJob: Job? = null
     private var profileChangeJob: Job? = null
+    private var loadJob: Job? = null
     @Volatile private var isCleared = false
 
     init {
@@ -41,7 +42,7 @@ class DolbyViewModel(application: Application) : AndroidViewModel(application) {
     private fun observeSpeakerState() {
         speakerStateJob?.cancel()
         speakerStateJob = viewModelScope.launch {
-            repository.isOnSpeaker.collect { 
+            repository.isOnSpeaker.drop(1).collect { 
                 if (!isCleared) {
                     DolbyConstants.dlog(TAG, "Speaker state changed: $it")
                     loadSettings()
@@ -53,7 +54,7 @@ class DolbyViewModel(application: Application) : AndroidViewModel(application) {
     private fun observeProfileChanges() {
         profileChangeJob?.cancel()
         profileChangeJob = viewModelScope.launch {
-            repository.currentProfile.collect {
+            repository.currentProfile.drop(1).collect {
                 if (!isCleared) {
                     DolbyConstants.dlog(TAG, "Profile changed to: $it")
                     loadSettings()
@@ -68,7 +69,8 @@ class DolbyViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         
-        viewModelScope.launch(Dispatchers.IO) {
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 val enabled = repository.getDolbyEnabled()
                 val profile = repository.getCurrentProfile()
@@ -118,10 +120,13 @@ class DolbyViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 repository.setDolbyEnabled(enabled)
                 val app = getApplication<Application>()
-                val deviceStateMemoryEnabled = app.getSharedPreferences("dolby_prefs", android.content.Context.MODE_PRIVATE)
-                    .getBoolean(DolbyConstants.PREF_DEVICE_STATE_MEMORY, false)
-                if (enabled || deviceStateMemoryEnabled) {
-                    DolbyEffectService.start(app)
+                val prefs = app.getSharedPreferences("dolby_prefs", android.content.Context.MODE_PRIVATE)
+                val isDeviceMemory = prefs.getBoolean(
+                    DolbyConstants.PREF_DEVICE_STATE_MEMORY,
+                    !prefs.getBoolean("app_profile_monitoring_enabled", false)
+                )
+                if (enabled || isDeviceMemory) {
+                    DolbyEffectService.start(app, skipSnapshotRestore = true)
                 } else {
                     DolbyEffectService.stop(app)
                 }
@@ -320,6 +325,8 @@ class DolbyViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         DolbyConstants.dlog(TAG, "ViewModel onCleared")
         isCleared = true
+        loadJob?.cancel()
+        loadJob = null
         viewModelScope.coroutineContext.cancelChildren()
         speakerStateJob?.cancel()
         speakerStateJob = null

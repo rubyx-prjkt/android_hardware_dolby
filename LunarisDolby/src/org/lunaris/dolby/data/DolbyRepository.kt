@@ -104,7 +104,7 @@ class DolbyRepository private constructor(context: Context) {
     }
 
     private fun restoreSavedProfileIfNeeded(effect: DolbyAudioEffect) {
-        val savedProfile = readSavedProfile() ?: return
+        val savedProfile = readSavedProfile() ?: 0
         if (effect.profile != savedProfile) {
             effect.profile = savedProfile
         }
@@ -795,6 +795,99 @@ class DolbyRepository private constructor(context: Context) {
         }
     }
 
+    fun resetEqualizerGainsAllProfiles() {
+        synchronized(effectLock) {
+            try {
+                val effect = ensureEffectControl()
+                val flatGains = IntArray(20) { 0 }
+                getProfileIds().forEach { profile ->
+                    applyEffectiveGains(effect, profile, flatGains)
+                    getProfilePrefs(profile).edit().remove(DolbyConstants.PREF_PRESET).apply()
+                }
+            } catch (e: Exception) {
+                DolbyConstants.dlog(TAG, "Error resetting equalizer gains for all profiles: ${e.message}")
+            }
+        }
+    }
+
+    fun applyBuiltInPresetToAllProfiles(presetResId: Int): Boolean {
+        return try {
+            val names = context.resources.getStringArray(R.array.dolby_preset_entries)
+            val values = context.resources.getStringArray(R.array.dolby_preset_values)
+            val presetName = context.getString(presetResId)
+            val index = names.indexOf(presetName)
+            if (index < 0) return false
+            val rawGains = values[index].split(",").mapNotNull { it.trim().toIntOrNull() }.toIntArray()
+            if (rawGains.size != 20) return false
+            val baseGains = convertPresetGainsToBandMode(rawGains, getBandMode())
+            synchronized(effectLock) {
+                val effect = ensureEffectControl()
+                val gainsString = baseGains.joinToString(",")
+                getProfileIds().forEach { profile ->
+                    applyEffectiveGains(effect, profile, baseGains)
+                    getProfilePrefs(profile).edit().putString(DolbyConstants.PREF_PRESET, gainsString).apply()
+                }
+            }
+            true
+        } catch (e: Exception) {
+            DolbyConstants.dlog(TAG, "Error applying built-in preset $presetResId: ${e.message}")
+            false
+        }
+    }
+
+    fun getAutoPresetResId(device: AudioDeviceInfo?): Int? =
+        if (device?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+            R.string.dolby_preset_rubyx
+        } else {
+            null
+        }
+
+    fun exportProfilePrefs(profile: Int): Map<String, Any?> {
+        return getProfilePrefs(profile).all.toMap()
+    }
+
+    fun importProfilePrefs(profile: Int, entries: Map<String, Any?>) {
+        val editor = getProfilePrefs(profile).edit().clear()
+        entries.forEach { (key, value) ->
+            when (value) {
+                is Boolean -> editor.putBoolean(key, value)
+                is Int -> editor.putInt(key, value)
+                is String -> editor.putString(key, value)
+                is Long -> editor.putLong(key, value)
+                is Float -> editor.putFloat(key, value)
+            }
+        }
+        editor.apply()
+    }
+
+    fun applyRestoredSnapshotState(enabled: Boolean, profile: Int) {
+        defaultPrefs.edit()
+            .putBoolean(DolbyConstants.PREF_ENABLE, enabled)
+            .putString(DolbyConstants.PREF_PROFILE, profile.toString())
+            .apply()
+        _currentProfile.value = profile
+
+        synchronized(effectLock) {
+            try {
+                val effect = ensureEffectControl()
+                getProfileIds().forEach { p ->
+                    effect.resetProfileSpecificSettings(p)
+                }
+                val runtimeEnabled = enabled && !shouldBypassDolbyProcessing()
+                effect.dsOn = runtimeEnabled
+                if (runtimeEnabled) {
+                    if (effect.profile != profile) {
+                        effect.profile = profile
+                    }
+                    restoreProfilePreset(effect, profile)
+                    applyProfileSettings(effect, profile)
+                }
+            } catch (e: Exception) {
+                DolbyConstants.dlog(TAG, "Error applying restored snapshot state: ${e.message}")
+            }
+        }
+    }
+
     fun getPresetName(profile: Int): String {
         return try {
             val gains = synchronized(effectLock) {
@@ -802,16 +895,23 @@ class DolbyRepository private constructor(context: Context) {
             }
             val currentGainsString = gains.joinToString(",")
             val currentTenBandString = gains.filterIndexed { index, _ -> index % 2 == 0 }.joinToString(",")
-            
+
+            val bandMode = getBandMode()
             val presetValues = context.resources.getStringArray(R.array.dolby_preset_values)
             val presetNames = context.resources.getStringArray(R.array.dolby_preset_entries)
-            
+
             presetValues.forEachIndexed { index, preset ->
-                if (gainsMatch(preset, currentGainsString)) {
+                val rawPreset = preset.split(",").mapNotNull { it.trim().toIntOrNull() }.toIntArray()
+                val expected = if (rawPreset.size == 20) {
+                    convertPresetGainsToBandMode(rawPreset, bandMode).joinToString(",")
+                } else {
+                    preset
+                }
+                if (gainsMatch(expected, currentGainsString)) {
                     return presetNames[index]
                 }
             }
-            
+
             presetsPrefs.all.forEach { (name, value) ->
                 val rawGains = value?.toString()?.substringBefore("|") ?: return@forEach
                 val parsedCount = rawGains.split(",").size
@@ -824,12 +924,32 @@ class DolbyRepository private constructor(context: Context) {
                     return name
                 }
             }
-            
+
             context.getString(R.string.dolby_preset_custom)
         } catch (e: Exception) {
             DolbyConstants.dlog(TAG, "Error getting preset name: ${e.message}")
             context.getString(R.string.dolby_preset_custom)
         }
+    }
+
+    private fun convertPresetGainsToBandMode(presetGains: IntArray, bandMode: BandMode): IntArray {
+        if (bandMode == BandMode.TWENTY_BAND) return presetGains.copyOf()
+        if (presetGains.size != BAND_FREQUENCIES_20.size) return IntArray(20) { 0 }
+
+        val frequencies = when (bandMode) {
+            BandMode.TEN_BAND -> BAND_FREQUENCIES_10
+            BandMode.FIFTEEN_BAND -> BAND_FREQUENCIES_15
+            BandMode.TWENTY_BAND -> BAND_FREQUENCIES_20
+        }
+        val indices = when (bandMode) {
+            BandMode.TEN_BAND -> TEN_BAND_INDICES
+            BandMode.FIFTEEN_BAND -> FIFTEEN_BAND_INDICES
+            BandMode.TWENTY_BAND -> (0..19).toList()
+        }
+        val bandGains = frequencies.mapIndexed { i, freq ->
+            BandGain(frequency = freq, gain = presetGains.getOrElse(indices.getOrElse(i) { i }) { 0 })
+        }
+        return serializeGains(bandGains, bandMode)
     }
 
     private fun gainsMatch(gains1: String, gains2: String): Boolean {
@@ -929,9 +1049,7 @@ class DolbyRepository private constructor(context: Context) {
         synchronized(effectLock) {
             try {
                 ensureEffectControl()
-                context.resources.getStringArray(R.array.dolby_profile_values)
-                    .map { it.toInt() }
-                    .forEach { resetProfile(it) }
+                getProfileIds().forEach { resetProfile(it) }
                 setCurrentProfile(0)
             } catch (e: Exception) {
                 DolbyConstants.dlog(TAG, "Error resetting all profiles: ${e.message}")

@@ -13,7 +13,6 @@ import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
@@ -26,8 +25,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import org.lunaris.dolby.R
+import org.lunaris.dolby.data.DeviceStateManager
 import org.lunaris.dolby.service.AppProfileMonitorService
 import org.lunaris.dolby.DolbyConstants
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -37,12 +40,23 @@ fun AppProfileSettingsCard(
 ) {
     val context = LocalContext.current
     val prefs = context.getSharedPreferences("dolby_prefs", Context.MODE_PRIVATE)
+    val scope = rememberCoroutineScope()
     var isEnabled by remember { 
         mutableStateOf(prefs.getBoolean("app_profile_monitoring_enabled", false)) 
     }
     var isDeviceStateMemoryEnabled by remember {
-        mutableStateOf(prefs.getBoolean(DolbyConstants.PREF_DEVICE_STATE_MEMORY, false))
+        mutableStateOf(
+            prefs.getBoolean(
+                DolbyConstants.PREF_DEVICE_STATE_MEMORY,
+                !prefs.getBoolean("app_profile_monitoring_enabled", false)
+            )
+        )
     }
+    var autoPresetEnabled by remember {
+        mutableStateOf(prefs.getBoolean(DolbyConstants.PREF_AUTO_PRESET, true))
+    }
+    val deviceStateManager = remember { DeviceStateManager(context) }
+    var snapshotCount by remember { mutableIntStateOf(0) }
     var showToasts by remember {
         mutableStateOf(prefs.getBoolean("app_profile_show_toasts", true))
     }
@@ -50,6 +64,16 @@ fun AppProfileSettingsCard(
         mutableStateOf(prefs.getBoolean("app_profile_headphone_only", false))
     }
     var showPermissionDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        if (isEnabled && isDeviceStateMemoryEnabled) {
+            isDeviceStateMemoryEnabled = false
+            prefs.edit().putBoolean(DolbyConstants.PREF_DEVICE_STATE_MEMORY, false).apply()
+        }
+        snapshotCount = withContext(Dispatchers.IO) {
+            deviceStateManager.getAllDeviceKeys().size
+        }
+    }
 
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -108,7 +132,7 @@ fun AppProfileSettingsCard(
                 
                 Switch(
                     checked = isEnabled,
-                    enabled = !isDeviceStateMemoryEnabled,
+                    enabled = isEnabled || !isDeviceStateMemoryEnabled,
                     onCheckedChange = { enabled ->
                         if (enabled && !hasUsageStatsPermission(context)) {
                             showPermissionDialog = true
@@ -309,7 +333,7 @@ fun AppProfileSettingsCard(
 
                 Switch(
                     checked = isDeviceStateMemoryEnabled,
-                    enabled = !isEnabled,
+                    enabled = isDeviceStateMemoryEnabled || !isEnabled,
                     onCheckedChange = { enabled ->
                         if (enabled && isEnabled) {
                             isEnabled = false
@@ -350,6 +374,109 @@ fun AppProfileSettingsCard(
                         }
                     }
                 )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.auto_preset_title),
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = stringResource(R.string.auto_preset_summary),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(12.dp))
+
+                Switch(
+                    checked = autoPresetEnabled,
+                    onCheckedChange = { enabled ->
+                        autoPresetEnabled = enabled
+                        prefs.edit()
+                            .putBoolean(DolbyConstants.PREF_AUTO_PRESET, enabled)
+                            .apply()
+                    },
+                    thumbContent = {
+                        Crossfade(
+                            targetState = autoPresetEnabled,
+                            animationSpec = MaterialTheme.motionScheme.slowEffectsSpec(),
+                            label = "auto_preset_switch_icon"
+                        ) { isChecked ->
+                            if (isChecked) {
+                                Icon(
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.device_state_snapshots_title),
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = stringResource(R.string.device_state_snapshots_summary, snapshotCount),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(12.dp))
+
+                OutlinedButton(
+                    enabled = snapshotCount > 0,
+                    onClick = {
+                        scope.launch {
+                            val cleared = withContext(Dispatchers.IO) {
+                                deviceStateManager.clearAllSnapshots()
+                            }
+                            snapshotCount = withContext(Dispatchers.IO) {
+                                deviceStateManager.getAllDeviceKeys().size
+                            }
+                            android.widget.Toast.makeText(
+                                context,
+                                context.getString(R.string.device_state_snapshots_cleared, cleared),
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    },
+                    shape = MaterialTheme.shapes.large
+                ) {
+                    Text(stringResource(R.string.device_state_snapshots_clear))
+                }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
