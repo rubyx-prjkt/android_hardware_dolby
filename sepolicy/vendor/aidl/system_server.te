@@ -1,2 +1,0 @@
-# Dolby
-allow system_server hal_aidl_dms_default:process signal;

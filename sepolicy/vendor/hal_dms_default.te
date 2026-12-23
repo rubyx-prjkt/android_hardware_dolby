@@ -7,6 +7,3 @@ hal_server_domain(hal_dms_default, hal_dms)
 # Persistent DMS settings and tuning data.
 allow hal_dms_default vendor_dolby_data_file:dir rw_dir_perms;
 allow hal_dms_default vendor_dolby_data_file:file create_file_perms;
-
-# libdlbdsservice updates persist.vendor.audio.scenario when profiles change.
-set_prop(hal_dms_default, vendor_audio_prop)
