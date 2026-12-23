@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import org.lunaris.dolby.R
 import org.lunaris.dolby.utils.*
+import kotlin.math.roundToInt
 
 @Composable
 fun Modifier.squishable(
@@ -429,7 +430,7 @@ fun ModernSettingSlider(
         lastHapticValue = value
     }
 
-    val displayValue = sliderValue.toInt()
+    val displayValue = sliderValue.roundToInt()
 
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
@@ -462,7 +463,7 @@ fun ModernSettingSlider(
         Slider(
             value = sliderValue,
             onValueChange = { newValue ->
-                val intValue = newValue.toInt()
+                val intValue = newValue.roundToInt()
                 if (intValue != lastHapticValue) {
                     scope.launch {
                         haptic.performHaptic(HapticFeedbackHelper.HapticIntensity.TEXTURE_TICK)

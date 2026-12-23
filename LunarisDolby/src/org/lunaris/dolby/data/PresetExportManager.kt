@@ -226,8 +226,7 @@ class PresetExportManager(private val context: Context) {
                 }
                 val presets = mutableListOf<EqualizerPreset>()
                 for (i in 0 until presetsArray.length()) {
-                    val presetJson = presetsArray.getJSONObject(i).toString()
-                    presets.add(importPresetFromJson(presetJson))
+                    presets.add(parsePresetJson(presetsArray.getJSONObject(i)))
                 }
                 Result.success(presets)
             } catch (e: Exception) {

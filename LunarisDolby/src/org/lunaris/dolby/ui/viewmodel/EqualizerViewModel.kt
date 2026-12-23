@@ -21,6 +21,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlin.math.ln
 import kotlin.math.roundToInt
 
@@ -35,8 +37,10 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
     val uiState: StateFlow<EqualizerUiState> = _uiState.asStateFlow()
 
     @Volatile private var currentProfile = 0
-    @Volatile private var currentBandMode = BandMode.TEN_BAND
+    @Volatile private var currentBandMode = BandMode.TWENTY_BAND
     private var profileChangeJob: Job? = null
+    private var loadJob: Job? = null
+    private val eqMutex = Mutex()
     @Volatile private var isCleared = false
 
     private lateinit var autoEqRepository: AutoEqRepository
@@ -78,7 +82,7 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
     private fun observeProfileChanges() {
         profileChangeJob?.cancel()
         profileChangeJob = viewModelScope.launch {
-            repository.currentProfile.collect {
+            repository.currentProfile.drop(1).collect {
                 if (!isCleared) {
                     DolbyConstants.dlog(TAG, "Profile changed, reloading equalizer")
                     loadEqualizer()
@@ -89,45 +93,52 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun loadEqualizer() {
         if (isCleared) return
-        
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                currentProfile = repository.getCurrentProfile()
-                currentBandMode = repository.getBandMode()
-                val bandGains = repository.getEqualizerGains(currentProfile, currentBandMode)
-                
-                val builtInPresets = getBuiltInPresets(currentBandMode)
-                val userPresets = repository.getUserPresets()
-                val allPresets = userPresets + builtInPresets
-                
-                val currentPresetName = repository.getPresetName(currentProfile)
-                
-                if (currentPresetName.contains("AutoEQ", ignoreCase = true)) {
-                    _currentAppliedAutoEqId.value = prefs.getString("last_applied_id", "") ?: ""
-                } else {
-                    _currentAppliedAutoEqId.value = ""
-                    prefs.edit().putString("last_applied_id", "").commit()
-                }
-                
-                val currentPreset = allPresets.find { it.name == currentPresetName }
-                    ?: EqualizerPreset(
-                        name = context.getString(R.string.dolby_preset_custom),
-                        bandGains = bandGains,
-                        isCustom = true,
-                        bandMode = currentBandMode
-                    )
-                
-                if (!isCleared) {
-                    _uiState.value = EqualizerUiState.Success(
-                        presets = allPresets,
-                        currentPreset = currentPreset,
-                        bandGains = bandGains,
-                        bandMode = currentBandMode
-                    )
-                }
-            } catch (e: Exception) {
-                if (!isCleared) _uiState.value = EqualizerUiState.Error(e.message ?: "Unknown error")
+
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch(Dispatchers.IO) {
+            eqMutex.withLock {
+                loadEqualizerInternal()
             }
+        }
+    }
+
+    private fun loadEqualizerInternal() {
+        try {
+            currentProfile = repository.getCurrentProfile()
+            currentBandMode = repository.getBandMode()
+            val bandGains = repository.getEqualizerGains(currentProfile, currentBandMode)
+
+            val builtInPresets = getBuiltInPresets(currentBandMode)
+            val userPresets = repository.getUserPresets()
+            val allPresets = userPresets + builtInPresets
+
+            val currentPresetName = repository.getPresetName(currentProfile)
+
+            if (currentPresetName.contains("AutoEQ", ignoreCase = true)) {
+                _currentAppliedAutoEqId.value = prefs.getString("last_applied_id", "") ?: ""
+            } else {
+                _currentAppliedAutoEqId.value = ""
+                prefs.edit().putString("last_applied_id", "").commit()
+            }
+
+            val currentPreset = allPresets.find { it.name == currentPresetName }
+                ?: EqualizerPreset(
+                    name = context.getString(R.string.dolby_preset_custom),
+                    bandGains = bandGains,
+                    isCustom = true,
+                    bandMode = currentBandMode
+                )
+
+            if (!isCleared) {
+                _uiState.value = EqualizerUiState.Success(
+                    presets = allPresets,
+                    currentPreset = currentPreset,
+                    bandGains = bandGains,
+                    bandMode = currentBandMode
+                )
+            }
+        } catch (e: Exception) {
+            if (!isCleared) _uiState.value = EqualizerUiState.Error(e.message ?: "Unknown error")
         }
     }
 
@@ -160,11 +171,16 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
                 val profile = autoEqRepository.getProfile(entry.id)
 
                 if (profile != null) {
-                    if (applyAutoEqProfileInternal(profile.name, profile.graphicEq)) {
-                        prefs.edit().putString("last_applied_id", entry.id).commit()
-                        _currentAppliedAutoEqId.value = entry.id
-                        loadEqualizer()
-                    } else {
+                    val applied = eqMutex.withLock {
+                        applyAutoEqProfileInternal(profile.name, profile.graphicEq, profile.preamp).also { ok ->
+                            if (ok) {
+                                prefs.edit().putString("last_applied_id", entry.id).commit()
+                                _currentAppliedAutoEqId.value = entry.id
+                                loadEqualizerInternal()
+                            }
+                        }
+                    }
+                    if (!applied) {
                         ToastHelper.showToast(ctx, "Failed to apply profile for ${entry.name}")
                     }
                 } else {
@@ -181,13 +197,19 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun applyAutoEqProfile(headphoneName: String, autoEqString: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            if (applyAutoEqProfileInternal(headphoneName, autoEqString)) {
-                loadEqualizer()
+            eqMutex.withLock {
+                if (applyAutoEqProfileInternal(headphoneName, autoEqString)) {
+                    loadEqualizerInternal()
+                }
             }
         }
     }
 
-    private fun applyAutoEqProfileInternal(headphoneName: String, autoEqString: String): Boolean {
+    private fun applyAutoEqProfileInternal(
+        headphoneName: String,
+        autoEqString: String,
+        preamp: Float? = null
+    ): Boolean {
         val state = _uiState.value
         if (state !is EqualizerUiState.Success) return false
 
@@ -204,20 +226,31 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
                 BandMode.TWENTY_BAND -> DolbyRepository.BAND_FREQUENCIES_20
             }
 
-            val newBandGains = targetFreqs.map { targetHz ->
-                val calculatedGain = interpolateGainForFrequency(targetHz, parsedAutoEq)
-                BandGain(frequency = targetHz, gain = calculatedGain.coerceIn(-150, 150))
+            val rawDbs = targetFreqs.map { targetHz ->
+                interpolateGainDbForFrequency(targetHz, parsedAutoEq)
+            }
+            val maxRawDb = rawDbs.maxOrNull() ?: 0.0
+            val offsetDb = when {
+                preamp != null && preamp < 0f -> preamp.toDouble()
+                maxRawDb > 0.0 -> -maxRawDb
+                else -> 0.0
+            }
+
+            val newBandGains = targetFreqs.zip(rawDbs).map { (targetHz, db) ->
+                val tenthDb = ((db + offsetDb) * 10.0).roundToInt().coerceIn(-150, 150)
+                BandGain(frequency = targetHz, gain = tenthDb)
             }
 
             val presetName = context.getString(R.string.dolby_autoeq_preset_name, headphoneName)
-            
-            if (state.presets.any { it.name.equals(presetName, ignoreCase = true) }) {
-                repository.deleteUserPreset(presetName)
-            }
-            
+
+            state.presets
+                .firstOrNull { it.isUserDefined && it.name.equals(presetName, ignoreCase = true) }
+                ?.let { repository.deleteUserPreset(it.name) }
+
             repository.addUserPreset(presetName, newBandGains, currentBandMode)
-            repository.setEqualizerGains(currentProfile, newBandGains, currentBandMode)
-            
+            repository.setIeqPreset(currentProfile, 0)
+            repository.setEqualizerGainsAllProfiles(newBandGains, currentBandMode)
+
             ToastHelper.showToast(context, context.getString(R.string.dolby_autoeq_applied, headphoneName))
             true
         } catch (e: Exception) {
@@ -244,22 +277,22 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
         return map
     }
 
-    private fun interpolateGainForFrequency(targetHz: Int, autoEqData: Map<Double, Double>): Int {
+    private fun interpolateGainDbForFrequency(targetHz: Int, autoEqData: Map<Double, Double>): Double {
         val target = targetHz.toDouble()
-        autoEqData[target]?.let { return (it * 10.0).roundToInt() }
+        autoEqData[target]?.let { return it }
 
         val sortedFreqs = autoEqData.keys.sorted()
         val lowerHz = sortedFreqs.lastOrNull { it < target }
         val upperHz = sortedFreqs.firstOrNull { it > target }
 
-        if (lowerHz == null) return ((autoEqData[upperHz] ?: 0.0) * 10.0).roundToInt()
-        if (upperHz == null) return ((autoEqData[lowerHz] ?: 0.0) * 10.0).roundToInt()
+        if (lowerHz == null) return autoEqData[upperHz] ?: 0.0
+        if (upperHz == null) return autoEqData[lowerHz] ?: 0.0
 
         val lowerGain = autoEqData[lowerHz]!!
         val upperGain = autoEqData[upperHz]!!
-        
+
         val ratio = (ln(target) - ln(lowerHz)) / (ln(upperHz) - ln(lowerHz))
-        return ((lowerGain + ratio * (upperGain - lowerGain)) * 10.0).roundToInt()
+        return lowerGain + ratio * (upperGain - lowerGain)
     }
 
     private fun getBuiltInPresets(bandMode: BandMode): List<EqualizerPreset> {
@@ -293,34 +326,38 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setBandMode(mode: BandMode) {
         viewModelScope.launch(Dispatchers.IO) {
-            try {
-                repository.setBandMode(mode)
-                currentBandMode = mode
-                loadEqualizer()
-            } catch (e: Exception) {
-                DolbyConstants.dlog(TAG, "Error setting band mode: ${e.message}")
+            eqMutex.withLock {
+                try {
+                    repository.setBandMode(mode)
+                    currentBandMode = mode
+                    loadEqualizerInternal()
+                } catch (e: Exception) {
+                    DolbyConstants.dlog(TAG, "Error setting band mode: ${e.message}")
+                }
             }
         }
     }
 
     fun setPreset(preset: EqualizerPreset) {
         viewModelScope.launch(Dispatchers.IO) {
-            try {
-                if (preset.bandGains.size != preset.bandMode.bandCount) {
-                    DolbyConstants.dlog(TAG,
-                        "Preset band count mismatch: expected ${preset.bandMode.bandCount}, got ${preset.bandGains.size}")
-                    return@launch
+            eqMutex.withLock {
+                try {
+                    if (preset.bandGains.size != preset.bandMode.bandCount) {
+                        DolbyConstants.dlog(TAG,
+                            "Preset band count mismatch: expected ${preset.bandMode.bandCount}, got ${preset.bandGains.size}")
+                        return@withLock
+                    }
+                    val targetGains = if (preset.bandMode != currentBandMode) {
+                        convertPresetToBandMode(preset, currentBandMode)
+                    } else {
+                        preset.bandGains
+                    }
+
+                    repository.setEqualizerGainsAllProfiles(targetGains, currentBandMode)
+                    loadEqualizerInternal()
+                } catch (e: Exception) {
+                    DolbyConstants.dlog(TAG, "Error setting preset: ${e.message}")
                 }
-                val targetGains = if (preset.bandMode != currentBandMode) {
-                    convertPresetToBandMode(preset, currentBandMode)
-                } else {
-                    preset.bandGains
-                }
-                
-                repository.setEqualizerGains(currentProfile, targetGains, currentBandMode)
-                loadEqualizer()
-            } catch (e: Exception) {
-                DolbyConstants.dlog(TAG, "Error setting preset: ${e.message}")
             }
         }
     }
@@ -384,30 +421,32 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun setBandGain(index: Int, gain: Int) {
+        val state = _uiState.value as? EqualizerUiState.Success ?: return
+        if (index !in state.bandGains.indices) {
+            DolbyConstants.dlog(TAG, "Ignoring out-of-bounds band index: $index")
+            return
+        }
+        val isFlatPreset = state.currentPreset.name == context.getString(R.string.dolby_preset_default)
+        if (!isFlatPreset && state.currentPreset.bandMode != currentBandMode) {
+            ToastHelper.showToast(
+                context,
+                "Cannot edit ${state.currentPreset.bandMode.displayName} preset in ${currentBandMode.displayName} mode. " +
+                "Switch to ${state.currentPreset.bandMode.displayName} or select a different preset."
+            )
+            return
+        }
+        val newBandGains = state.bandGains.toMutableList()
+        newBandGains[index] = newBandGains[index].copy(gain = gain)
+        _uiState.value = state.copy(bandGains = newBandGains)
+
         viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val state = _uiState.value
-                if (state is EqualizerUiState.Success) {
-                    if (index !in state.bandGains.indices) {
-                        DolbyConstants.dlog(TAG, "Ignoring out-of-bounds band index: $index")
-                        return@launch
-                    }
-                    val isFlatPreset = state.currentPreset.name == context.getString(R.string.dolby_preset_default)
-                    if (!isFlatPreset && state.currentPreset.bandMode != currentBandMode) {
-                        ToastHelper.showToast(
-                            context,
-                            "Cannot edit ${state.currentPreset.bandMode.displayName} preset in ${currentBandMode.displayName} mode. " +
-                            "Switch to ${state.currentPreset.bandMode.displayName} or select a different preset."
-                        )
-                        return@launch
-                    }
-                    val newBandGains = state.bandGains.toMutableList()
-                    newBandGains[index] = newBandGains[index].copy(gain = gain)
-                    repository.setEqualizerGains(currentProfile, newBandGains, currentBandMode)
-                    loadEqualizer()
+            eqMutex.withLock {
+                try {
+                    repository.setEqualizerGainsAllProfiles(newBandGains, currentBandMode)
+                    loadEqualizerInternal()
+                } catch (e: Exception) {
+                    DolbyConstants.dlog(TAG, "Error setting band gain: ${e.message}")
                 }
-            } catch (e: Exception) {
-                DolbyConstants.dlog(TAG, "Error setting band gain: ${e.message}")
             }
         }
     }
@@ -493,18 +532,22 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun resetGains() {
         viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val flatPreset = getBuiltInPresets(currentBandMode).first()
-                repository.setEqualizerGains(currentProfile, flatPreset.bandGains, currentBandMode)
-                loadEqualizer()
-            } catch (e: Exception) {
-                DolbyConstants.dlog(TAG, "Error resetting gains: ${e.message}")
+            eqMutex.withLock {
+                try {
+                    val flatPreset = getBuiltInPresets(currentBandMode).first()
+                    repository.setEqualizerGainsAllProfiles(flatPreset.bandGains, currentBandMode)
+                    loadEqualizerInternal()
+                } catch (e: Exception) {
+                    DolbyConstants.dlog(TAG, "Error resetting gains: ${e.message}")
+                }
             }
         }
     }
 
     override fun onCleared() {
         isCleared = true
+        loadJob?.cancel()
+        loadJob = null
         viewModelScope.coroutineContext.cancelChildren()
         profileChangeJob?.cancel()
         profileChangeJob = null

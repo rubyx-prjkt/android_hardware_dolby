@@ -27,7 +27,7 @@ data class DolbySettings(
     val currentProfile: Int = 0,
     val bassEnhancerEnabled: Boolean = false,
     val volumeLevelerEnabled: Boolean = false,
-    val bandMode: BandMode = BandMode.TEN_BAND
+    val bandMode: BandMode = BandMode.TWENTY_BAND
 )
 
 data class ProfileSettings(
@@ -49,7 +49,7 @@ data class EqualizerPreset(
     val bandGains: List<BandGain>,
     val isUserDefined: Boolean = false,
     val isCustom: Boolean = false,
-    val bandMode: BandMode = BandMode.TEN_BAND
+    val bandMode: BandMode = BandMode.TWENTY_BAND
 )
 
 data class BandGain(

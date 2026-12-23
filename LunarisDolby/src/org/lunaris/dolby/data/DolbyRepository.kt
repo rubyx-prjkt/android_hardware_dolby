@@ -18,6 +18,7 @@ import org.lunaris.dolby.domain.models.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.roundToInt
 
 class DolbyRepository private constructor(context: Context) {
 
@@ -54,7 +55,7 @@ class DolbyRepository private constructor(context: Context) {
         return dolbyEffect ?: createDolbyEffect().also { dolbyEffect = it }
     }
 
-    private fun ensureEffectControl(): DolbyAudioEffect {
+    private fun ensureEffectControl(rethrowErrors: Boolean = false): DolbyAudioEffect {
         var effect = getOrCreateEffect()
         try {
             if (!effect.hasControl()) {
@@ -67,12 +68,16 @@ class DolbyRepository private constructor(context: Context) {
                 dolbyEffect = null
                 effect = createDolbyEffect()
                 dolbyEffect = effect
-                val bypass = shouldBypassDolbyProcessing()
-                effect.dsOn = defaultPrefs.getBoolean(DolbyConstants.PREF_ENABLE, true) && !bypass
-                if (!bypass) {
+                val runtimeEnabled = defaultPrefs.getBoolean(DolbyConstants.PREF_ENABLE, true) &&
+                    !shouldBypassDolbyProcessing()
+                effect.dsOn = runtimeEnabled
+                if (runtimeEnabled) {
                     restoreSavedProfileIfNeeded(effect)
                 }
             }
+        } catch (e: RuntimeException) {
+            DolbyConstants.dlog(TAG, "Error checking effect: ${e.message}")
+            if (rethrowErrors) throw e
         } catch (e: Exception) {
             DolbyConstants.dlog(TAG, "Error checking effect: ${e.message}")
         }
@@ -109,67 +114,92 @@ class DolbyRepository private constructor(context: Context) {
 
     private fun applyProfileSettings(effect: DolbyAudioEffect, profile: Int) {
         val prefs = getProfilePrefs(profile)
-        
+        var firstError: RuntimeException? = null
+
+        fun applyParam(block: () -> Unit) {
+            try {
+                block()
+            } catch (e: RuntimeException) {
+                if (firstError == null) firstError = e
+                DolbyConstants.dlog(TAG, "Failed to apply parameter for profile $profile: ${e.message}")
+            }
+        }
+
         prefs.getString(DolbyConstants.PREF_IEQ, null)?.toIntOrNull()?.let { ieqPreset ->
-            effect.setDapParameter(DsParam.IEQ_PRESET, ieqPreset, profile)
+            applyParam { effect.setDapParameter(DsParam.IEQ_PRESET, ieqPreset, profile) }
         }
-        
+
         if (prefs.contains(DolbyConstants.PREF_HP_VIRTUALIZER)) {
-            effect.setDapParameter(
-                DsParam.HEADPHONE_VIRTUALIZER,
-                prefs.getBoolean(DolbyConstants.PREF_HP_VIRTUALIZER, false),
-                profile
-            )
+            applyParam {
+                effect.setDapParameter(
+                    DsParam.HEADPHONE_VIRTUALIZER,
+                    prefs.getBoolean(DolbyConstants.PREF_HP_VIRTUALIZER, false),
+                    profile
+                )
+            }
         }
-        
+
         if (prefs.contains(DolbyConstants.PREF_SPK_VIRTUALIZER)) {
-            effect.setDapParameter(
-                DsParam.SPEAKER_VIRTUALIZER,
-                prefs.getBoolean(DolbyConstants.PREF_SPK_VIRTUALIZER, false),
-                profile
-            )
+            applyParam {
+                effect.setDapParameter(
+                    DsParam.SPEAKER_VIRTUALIZER,
+                    prefs.getBoolean(DolbyConstants.PREF_SPK_VIRTUALIZER, false),
+                    profile
+                )
+            }
         }
-        
+
         if (stereoWideningSupported && prefs.contains(DolbyConstants.PREF_STEREO_WIDENING)) {
-            effect.setDapParameter(
-                DsParam.STEREO_WIDENING_AMOUNT,
-                prefs.getInt(DolbyConstants.PREF_STEREO_WIDENING, 32),
-                profile
-            )
+            applyParam {
+                effect.setDapParameter(
+                    DsParam.STEREO_WIDENING_AMOUNT,
+                    prefs.getInt(DolbyConstants.PREF_STEREO_WIDENING, 32),
+                    profile
+                )
+            }
         }
-        
+
         if (prefs.contains(DolbyConstants.PREF_DIALOGUE)) {
-            effect.setDapParameter(
-                DsParam.DIALOGUE_ENHANCER_ENABLE,
-                prefs.getBoolean(DolbyConstants.PREF_DIALOGUE, false),
-                profile
-            )
+            applyParam {
+                effect.setDapParameter(
+                    DsParam.DIALOGUE_ENHANCER_ENABLE,
+                    prefs.getBoolean(DolbyConstants.PREF_DIALOGUE, false),
+                    profile
+                )
+            }
         }
-        
+
         if (prefs.contains(DolbyConstants.PREF_DIALOGUE_AMOUNT)) {
-            effect.setDapParameter(
-                DsParam.DIALOGUE_ENHANCER_AMOUNT,
-                prefs.getInt(DolbyConstants.PREF_DIALOGUE_AMOUNT, 6),
-                profile
-            )
+            applyParam {
+                effect.setDapParameter(
+                    DsParam.DIALOGUE_ENHANCER_AMOUNT,
+                    prefs.getInt(DolbyConstants.PREF_DIALOGUE_AMOUNT, 6),
+                    profile
+                )
+            }
         }
-        
+
         if (prefs.contains(DolbyConstants.PREF_BASS)) {
-            effect.setDapParameter(
-                DsParam.BASS_ENHANCER_ENABLE,
-                prefs.getBoolean(DolbyConstants.PREF_BASS, false),
-                profile
-            )
+            applyParam {
+                effect.setDapParameter(
+                    DsParam.BASS_ENHANCER_ENABLE,
+                    prefs.getBoolean(DolbyConstants.PREF_BASS, false),
+                    profile
+                )
+            }
         }
-        
+
         if (volumeLevelerSupported && prefs.contains(DolbyConstants.PREF_VOLUME)) {
-            effect.setDapParameter(
-                DsParam.VOLUME_LEVELER_ENABLE,
-                prefs.getBoolean(DolbyConstants.PREF_VOLUME, false),
-                profile
-            )
+            applyParam {
+                effect.setDapParameter(
+                    DsParam.VOLUME_LEVELER_ENABLE,
+                    prefs.getBoolean(DolbyConstants.PREF_VOLUME, false),
+                    profile
+                )
+            }
         }
-        
+
+        firstError?.let { throw it }
         DolbyConstants.dlog(TAG, "Successfully restored saved settings for profile $profile")
     }
 
@@ -196,7 +226,7 @@ class DolbyRepository private constructor(context: Context) {
     }
 
     private fun applySavedStateInternal() {
-        val effect = ensureEffectControl()
+        val effect = ensureEffectControl(rethrowErrors = true)
         val savedEnabled = defaultPrefs.getBoolean(DolbyConstants.PREF_ENABLE, true)
         val runtimeEnabled = savedEnabled && !shouldBypassDolbyProcessing()
         effect.dsOn = runtimeEnabled
@@ -293,16 +323,84 @@ class DolbyRepository private constructor(context: Context) {
         }
     }
 
+    private fun tenthDbToDapQ4(tenthDb: Int): Int =
+        (tenthDb * DAP_Q4_PER_TENTH_DB).roundToInt().coerceIn(-DAP_GEQ_MAX_Q4, DAP_GEQ_MAX_Q4)
+
+    private fun dapQ4ToTenthDb(q4: Int): Int =
+        (q4 / DAP_Q4_PER_TENTH_DB).roundToInt().coerceIn(-150, 150)
+
+    private fun readBaseGains(profile: Int): IntArray {
+        val savedPresetGains = getProfilePrefs(profile).getString(DolbyConstants.PREF_PRESET, null)
+        if (savedPresetGains != null) {
+            val gains = savedPresetGains.split(",").mapNotNull { it.trim().toIntOrNull() }.toIntArray()
+            if (gains.size == 20) {
+                return gains
+            }
+        }
+        return try {
+            val rawQ4 = getOrCreateEffect().getDapParameter(DsParam.GEQ_BAND_GAINS, profile)
+            if (rawQ4.size == 20) {
+                IntArray(20) { i -> dapQ4ToTenthDb(rawQ4[i]) }
+            } else {
+                IntArray(20) { 0 }
+            }
+        } catch (e: Exception) {
+            DolbyConstants.dlog(TAG, "Error reading base gains for profile $profile: ${e.message}")
+            IntArray(20) { 0 }
+        }
+    }
+
+    private fun computeEffectiveGains(
+        profile: Int,
+        baseGains: IntArray,
+        bassLevel: Int = getBassLevel(profile),
+        bassCurve: Int = getBassCurve(profile),
+        midLevel: Int = getMidLevel(profile),
+        trebleLevel: Int = getTrebleLevel(profile)
+    ): IntArray {
+        val result = baseGains.copyOf(20)
+        if (bassLevel > 0) {
+            applyBassCurve(result, bassLevel, bassCurve, 1)
+        }
+        if (midLevel > 0) {
+            val midGain = (midLevel * MID_GAIN_MULTIPLIER).toInt()
+            for (i in 5..13) {
+                result[i] = (result[i] + midGain).coerceIn(-150, 150)
+            }
+        }
+        if (trebleLevel > 0) {
+            val trebleGain = (trebleLevel * TREBLE_GAIN_MULTIPLIER).toInt()
+            for (i in 14..19) {
+                result[i] = (result[i] + trebleGain).coerceIn(-150, 150)
+            }
+        }
+        return result
+    }
+
+    private fun applyEffectiveGains(
+        effect: DolbyAudioEffect,
+        profile: Int,
+        baseGains: IntArray,
+        bassLevel: Int = getBassLevel(profile),
+        bassCurve: Int = getBassCurve(profile),
+        midLevel: Int = getMidLevel(profile),
+        trebleLevel: Int = getTrebleLevel(profile)
+    ) {
+        val effective = computeEffectiveGains(profile, baseGains, bassLevel, bassCurve, midLevel, trebleLevel)
+        val dapQ4Gains = IntArray(20) { i -> tenthDbToDapQ4(effective[i]) }
+        effect.setDapParameter(DsParam.GEQ_BAND_GAINS, dapQ4Gains, profile)
+    }
+
     private fun restoreProfilePreset(effect: DolbyAudioEffect, profile: Int) {
         val prefs = getProfilePrefs(profile)
-        val savedPresetGains = prefs.getString(DolbyConstants.PREF_PRESET, null)
-        
-        if (savedPresetGains != null) {
-            val gains = savedPresetGains.split(",").mapNotNull { it.toIntOrNull() }.toIntArray()
-            if (gains.size == 20) {
-                effect.setDapParameter(DsParam.GEQ_BAND_GAINS, gains, profile)
-                DolbyConstants.dlog(TAG, "Restored preset for profile $profile")
-            }
+        val hasBase = prefs.contains(DolbyConstants.PREF_PRESET)
+        val hasEnhancers = prefs.getInt(DolbyConstants.PREF_BASS_LEVEL, 0) > 0 ||
+            prefs.getInt(DolbyConstants.PREF_MID_LEVEL, 0) > 0 ||
+            prefs.getInt(DolbyConstants.PREF_TREBLE_LEVEL, 0) > 0
+        if (hasBase || hasEnhancers) {
+            val baseGains = readBaseGains(profile)
+            applyEffectiveGains(effect, profile, baseGains)
+            DolbyConstants.dlog(TAG, "Restored preset for profile $profile")
         }
     }
 
@@ -318,12 +416,12 @@ class DolbyRepository private constructor(context: Context) {
     }
 
     fun getBandMode(): BandMode {
-        val mode = defaultPrefs.getString(DolbyConstants.PREF_BAND_MODE, "10")
+        val mode = defaultPrefs.getString(DolbyConstants.PREF_BAND_MODE, "20")
         return when (mode) {
             "10" -> BandMode.TEN_BAND
             "15" -> BandMode.FIFTEEN_BAND
             "20" -> BandMode.TWENTY_BAND
-            else -> BandMode.TEN_BAND
+            else -> BandMode.TWENTY_BAND
         }
     }
 
@@ -373,18 +471,13 @@ class DolbyRepository private constructor(context: Context) {
                 val level = prefs.getInt(DolbyConstants.PREF_BASS_LEVEL, 0)
                 if (previousCurve == curve) return
 
-                prefs.edit().putInt(DolbyConstants.PREF_BASS_CURVE, curve).apply()
+                if (level > 0) {
+                    val effect = ensureEffectControl()
+                    val baseGains = readBaseGains(profile)
+                    applyEffectiveGains(effect, profile, baseGains, bassLevel = level, bassCurve = curve)
+                }
 
-                if (level <= 0) return
-                val effect = ensureEffectControl()
-                val currentGains = effect.getDapParameter(DsParam.GEQ_BAND_GAINS, profile)
-                val modifiedGains = currentGains.copyOf()
-                applyBassCurve(modifiedGains, level, previousCurve, -1)
-                applyBassCurve(modifiedGains, level, curve, 1)
-                effect.setDapParameter(DsParam.GEQ_BAND_GAINS, modifiedGains, profile)
-                
-                val gainsString = modifiedGains.joinToString(",")
-                prefs.edit().putString(DolbyConstants.PREF_PRESET, gainsString).apply()
+                prefs.edit().putInt(DolbyConstants.PREF_BASS_CURVE, curve).apply()
             } catch (e: Exception) {
                 DolbyConstants.dlog(TAG, "Error setting bass curve: ${e.message}")
                 throw e
@@ -409,39 +502,23 @@ class DolbyRepository private constructor(context: Context) {
             DolbyConstants.dlog(TAG, "setBassLevel: invalid level $level")
             throw IllegalArgumentException("Bass level must be between 0 and 100")
         }
-        
+
         synchronized(effectLock) {
             try {
                 val prefs = getProfilePrefs(profile)
-                val previousLevel = prefs.getInt(DolbyConstants.PREF_BASS_LEVEL, 0)
-                
-                prefs.edit().putInt(DolbyConstants.PREF_BASS_LEVEL, level).apply()
-                
-                setBassEnhancerEnabled(profile, level > 0)
-                
                 val effect = ensureEffectControl()
-                val currentGains = effect.getDapParameter(DsParam.GEQ_BAND_GAINS, profile)
-                val modifiedGains = currentGains.copyOf()
-                
-                val curve = prefs.getInt(DolbyConstants.PREF_BASS_CURVE, 0)
-                if (previousLevel > 0) {
-                    applyBassCurve(modifiedGains, previousLevel, curve, -1)
-                }
+                val bassEnabled = level > 0
+                effect.setDapParameter(DsParam.BASS_ENHANCER_ENABLE, bassEnabled, profile)
 
-                if (level > 0) {
-                    applyBassCurve(modifiedGains, level, curve, 1)
-                }
-                effect.setDapParameter(DsParam.GEQ_BAND_GAINS, modifiedGains, profile)
-                
-                val gainsString = modifiedGains.joinToString(",")
-                prefs.edit().putString(DolbyConstants.PREF_PRESET, gainsString).apply()
-                
+                val baseGains = readBaseGains(profile)
+                applyEffectiveGains(effect, profile, baseGains, bassLevel = level)
+
+                prefs.edit()
+                    .putInt(DolbyConstants.PREF_BASS_LEVEL, level)
+                    .putBoolean(DolbyConstants.PREF_BASS, bassEnabled)
+                    .apply()
+
                 DolbyConstants.dlog(TAG, "setBassLevel: success")
-            } catch (e: IllegalArgumentException) {
-                DolbyConstants.dlog(TAG, "setBassLevel: validation error - ${e.message}")
-                val prefs = getProfilePrefs(profile)
-                prefs.edit().putInt(DolbyConstants.PREF_BASS_LEVEL, 0).apply()
-                throw e
             } catch (e: Exception) {
                 DolbyConstants.dlog(TAG, "setBassLevel: unexpected error - ${e.message}")
                 throw e
@@ -474,44 +551,16 @@ class DolbyRepository private constructor(context: Context) {
         synchronized(effectLock) {
             try {
                 val prefs = getProfilePrefs(profile)
-                val previousLevel = prefs.getInt(DolbyConstants.PREF_TREBLE_LEVEL, 0)
-
-                prefs.edit().putInt(DolbyConstants.PREF_TREBLE_LEVEL, level).apply()
-                setTrebleEnhancerEnabled(profile, level > 0)
-
                 val effect = ensureEffectControl()
-                val currentGains = effect.getDapParameter(DsParam.GEQ_BAND_GAINS, profile)
-                val modifiedGains = currentGains.copyOf()
+                val baseGains = readBaseGains(profile)
+                applyEffectiveGains(effect, profile, baseGains, trebleLevel = level)
 
-                if (previousLevel > 0) {
-                    val previousGain = (previousLevel * TREBLE_GAIN_MULTIPLIER).toInt()
-                    for (i in 14..19) {
-                        if (i < modifiedGains.size) {
-                            modifiedGains[i] = (modifiedGains[i] - previousGain).coerceIn(-150, 150)
-                        }
-                    }
-                }
+                prefs.edit()
+                    .putInt(DolbyConstants.PREF_TREBLE_LEVEL, level)
+                    .putBoolean(DolbyConstants.PREF_TREBLE, level > 0)
+                    .apply()
 
-                if (level > 0) {
-                    val trebleGain = (level * TREBLE_GAIN_MULTIPLIER).toInt()
-                    for (i in 14..19) {
-                        if (i < modifiedGains.size) {
-                            modifiedGains[i] = (modifiedGains[i] + trebleGain).coerceIn(-150, 150)
-                        }
-                    }
-                }
-
-                effect.setDapParameter(DsParam.GEQ_BAND_GAINS, modifiedGains, profile)
-                
-                val gainsString = modifiedGains.joinToString(",")
-                prefs.edit().putString(DolbyConstants.PREF_PRESET, gainsString).apply()
-                
                 DolbyConstants.dlog(TAG, "setTrebleLevel: success")
-            } catch (e: IllegalArgumentException) {
-                DolbyConstants.dlog(TAG, "setTrebleLevel: validation error - ${e.message}")
-                val prefs = getProfilePrefs(profile)
-                prefs.edit().putInt(DolbyConstants.PREF_TREBLE_LEVEL, 0).apply()
-                throw e
             } catch (e: Exception) {
                 DolbyConstants.dlog(TAG, "setTrebleLevel: unexpected error - ${e.message}")
                 throw e
@@ -625,8 +674,7 @@ class DolbyRepository private constructor(context: Context) {
         return synchronized(effectLock) {
             try {
                 val amount = getOrCreateEffect().getDapParameterInt(DsParam.STEREO_WIDENING_AMOUNT, profile)
-                p.edit().putInt(DolbyConstants.PREF_STEREO_WIDENING, amount).apply()
-                amount
+                if (amount <= 0) 32 else amount.coerceAtLeast(4)
             } catch (e: Exception) {
                 DolbyConstants.dlog(TAG, "Error getting stereo widening: ${e.message}")
                 32
@@ -698,7 +746,7 @@ class DolbyRepository private constructor(context: Context) {
     fun getEqualizerGains(profile: Int, bandMode: BandMode): List<BandGain> {
         return synchronized(effectLock) {
             try {
-                val gains = getOrCreateEffect().getDapParameter(DsParam.GEQ_BAND_GAINS, profile)
+                val gains = readBaseGains(profile)
                 deserializeGains(gains, bandMode)
             } catch (e: Exception) {
                 DolbyConstants.dlog(TAG, "Error getting equalizer gains: ${e.message}")
@@ -716,9 +764,9 @@ class DolbyRepository private constructor(context: Context) {
         synchronized(effectLock) {
             try {
                 val effect = ensureEffectControl()
-                val gains = serializeGains(bandGains, bandMode)
-                effect.setDapParameter(DsParam.GEQ_BAND_GAINS, gains, profile)
-                val gainsString = gains.joinToString(",")
+                val baseGains = serializeGains(bandGains, bandMode)
+                applyEffectiveGains(effect, profile, baseGains)
+                val gainsString = baseGains.joinToString(",")
                 getProfilePrefs(profile).edit().putString(DolbyConstants.PREF_PRESET, gainsString).apply()
             } catch (e: Exception) {
                 DolbyConstants.dlog(TAG, "Error setting equalizer gains: ${e.message}")
@@ -726,10 +774,31 @@ class DolbyRepository private constructor(context: Context) {
         }
     }
 
+    fun getProfileIds(): List<Int> {
+        return context.resources.getStringArray(R.array.dolby_profile_values)
+            .mapNotNull { it.toIntOrNull() }
+    }
+
+    fun setEqualizerGainsAllProfiles(bandGains: List<BandGain>, bandMode: BandMode) {
+        synchronized(effectLock) {
+            try {
+                val effect = ensureEffectControl()
+                val baseGains = serializeGains(bandGains, bandMode)
+                val gainsString = baseGains.joinToString(",")
+                getProfileIds().forEach { profile ->
+                    applyEffectiveGains(effect, profile, baseGains)
+                    getProfilePrefs(profile).edit().putString(DolbyConstants.PREF_PRESET, gainsString).apply()
+                }
+            } catch (e: Exception) {
+                DolbyConstants.dlog(TAG, "Error setting equalizer gains for all profiles: ${e.message}")
+            }
+        }
+    }
+
     fun getPresetName(profile: Int): String {
         return try {
             val gains = synchronized(effectLock) {
-                getOrCreateEffect().getDapParameter(DsParam.GEQ_BAND_GAINS, profile)
+                readBaseGains(profile)
             }
             val currentGainsString = gains.joinToString(",")
             val currentTenBandString = gains.filterIndexed { index, _ -> index % 2 == 0 }.joinToString(",")
@@ -964,44 +1033,16 @@ class DolbyRepository private constructor(context: Context) {
         synchronized(effectLock) {
             try {
                 val prefs = getProfilePrefs(profile)
-                val previousLevel = prefs.getInt(DolbyConstants.PREF_MID_LEVEL, 0)
-
-                prefs.edit().putInt(DolbyConstants.PREF_MID_LEVEL, level).apply()
-                setMidEnhancerEnabled(profile, level > 0)
-
                 val effect = ensureEffectControl()
-                val currentGains = effect.getDapParameter(DsParam.GEQ_BAND_GAINS, profile)
-                val modifiedGains = currentGains.copyOf()
+                val baseGains = readBaseGains(profile)
+                applyEffectiveGains(effect, profile, baseGains, midLevel = level)
 
-                if (previousLevel > 0) {
-                    val previousGain = (previousLevel * MID_GAIN_MULTIPLIER).toInt()
-                    for (i in 5..13) {
-                        if (i < modifiedGains.size) {
-                            modifiedGains[i] = (modifiedGains[i] - previousGain).coerceIn(-150, 150)
-                        }
-                    }
-                }
+                prefs.edit()
+                    .putInt(DolbyConstants.PREF_MID_LEVEL, level)
+                    .putBoolean(DolbyConstants.PREF_MID, level > 0)
+                    .apply()
 
-                if (level > 0) {
-                    val midGain = (level * MID_GAIN_MULTIPLIER).toInt()
-                    for (i in 5..13) {
-                        if (i < modifiedGains.size) {
-                            modifiedGains[i] = (modifiedGains[i] + midGain).coerceIn(-150, 150)
-                        }
-                    }
-                }
-
-                effect.setDapParameter(DsParam.GEQ_BAND_GAINS, modifiedGains, profile)
-                
-                val gainsString = modifiedGains.joinToString(",")
-                prefs.edit().putString(DolbyConstants.PREF_PRESET, gainsString).apply()
-                
                 DolbyConstants.dlog(TAG, "setMidLevel: success")
-            } catch (e: IllegalArgumentException) {
-                DolbyConstants.dlog(TAG, "setMidLevel: validation error - ${e.message}")
-                val prefs = getProfilePrefs(profile)
-                prefs.edit().putInt(DolbyConstants.PREF_MID_LEVEL, 0).apply()
-                throw e
             } catch (e: Exception) {
                 DolbyConstants.dlog(TAG, "setMidLevel: unexpected error - ${e.message}")
                 throw e
@@ -1012,6 +1053,8 @@ class DolbyRepository private constructor(context: Context) {
     companion object {
         private const val TAG = "DolbyRepository"
         private const val EFFECT_PRIORITY = 100
+        private const val DAP_Q4_PER_TENTH_DB = 1.6f
+        private const val DAP_GEQ_MAX_Q4 = 576
 
         @Volatile
         private var instance: DolbyRepository? = null
