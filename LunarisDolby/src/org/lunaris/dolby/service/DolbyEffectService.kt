@@ -119,7 +119,7 @@ class DolbyEffectService : Service() {
             if (getCurrentOutputDevice()?.id != previousActiveDevice?.id) {
                 handleDeviceChange()
             } else if (playbackStarted) {
-                repository.applySavedState()
+                repository.ensureSavedStateIfNeeded()
             }
         }
     }

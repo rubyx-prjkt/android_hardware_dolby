@@ -203,6 +203,29 @@ class DolbyRepository private constructor(context: Context) {
         DolbyConstants.dlog(TAG, "Successfully restored saved settings for profile $profile")
     }
 
+    fun ensureSavedStateIfNeeded() {
+        synchronized(effectLock) {
+            val effect = dolbyEffect
+            if (effect != null) {
+                try {
+                    if (effect.hasControl()) {
+                        val savedEnabled = defaultPrefs.getBoolean(DolbyConstants.PREF_ENABLE, true)
+                        val runtimeEnabled = savedEnabled && !shouldBypassDolbyProcessing()
+                        val savedProfile = readSavedProfile() ?: 0
+                        if (effect.dsOn == runtimeEnabled &&
+                            (!runtimeEnabled || effect.profile == savedProfile)
+                        ) {
+                            return
+                        }
+                    }
+                } catch (e: Exception) {
+                    DolbyConstants.dlog(TAG, "State verification failed, re-applying: ${e.message}")
+                }
+            }
+            applySavedState()
+        }
+    }
+
     fun applySavedState() {
         synchronized(effectLock) {
             try {
